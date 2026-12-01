@@ -375,7 +375,6 @@ def load_convex_env() -> tuple[str | None, str | None]:
     return url, token
 
 
-
 def convex_creds() -> tuple[str | None, str | None, str | None]:
     """(url, token, error). error is set when the creds are missing or unsafe."""
     url, token = load_convex_env()
@@ -385,7 +384,6 @@ def convex_creds() -> tuple[str | None, str | None, str | None]:
         return None, None, ("CONVEX_URL must start with https:// (refusing to send "
                             "the token over cleartext)")
     return url, token, None
-
 
 
 def canonical_project(event: dict, labels: dict) -> str:
@@ -404,7 +402,6 @@ def canonical_project(event: dict, labels: dict) -> str:
     return labels.get("fallback") or "Misc"
 
 
-
 def is_noise_folder(event: dict, labels: dict) -> bool:
     folder = os.path.basename((event.get("cwd") or "").rstrip("/"))
     raw = event.get("project") or folder
@@ -414,11 +411,9 @@ def is_noise_folder(event: dict, labels: dict) -> bool:
         e.get("regex") and rx_search(e["regex"], raw) for e in labels.get("noise_patterns", []))
 
 
-
 def clean_label(label: str) -> str:
     """A label becomes a heading, a link and a file name, so drop what breaks those."""
     return re.sub(r"\s+", " ", UNSAFE_LABEL_RE.sub(" ", label)).strip(" .") or "Misc"
-
 
 
 def resolve_labels(events: list[dict], labels: dict) -> list[str]:
@@ -444,16 +439,13 @@ def resolve_labels(events: list[dict], labels: dict) -> list[str]:
     return out
 
 
-
 def is_install_probe(event: dict) -> bool:
     """The row skills/setup/install.py posts to verify the deployment."""
     return event["session"] == "install-verify" and event["project"] == "pulse-install"
 
 
-
 def row_id(row: dict) -> str:
     return row.get("_id") or row.get("id") or ""
-
 
 
 def normalize(row: dict) -> dict:
@@ -467,7 +459,6 @@ def normalize(row: dict) -> dict:
         "cwd": (row.get("projectPath", "") or row.get("project_path", "") or "").replace("\\", "/"),
         "session": row.get("sessionId", "") or "",
     }
-
 
 
 def fetch_convex_range(url, token, start_ms, end_ms, opener):

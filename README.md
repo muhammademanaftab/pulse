@@ -55,8 +55,6 @@ Made the app open much faster, fixed a bug that was dropping some notifications,
 
 ## More than a journal
 
-- **Estimated timesheet**: captured Claude Code hours per project, with configurable gaps and rounding. Run `skills/timesheet/SKILL.md` for a JSON, Markdown or CSV draft.
-
 Pulse is built from small skills. The daily note is the first one: it reads your day and writes it up like you would.
 
 Every other skill just reads those notes. These work today:
@@ -68,6 +66,7 @@ Every other skill just reads those notes. These work today:
 - **Post drafts**: a LinkedIn post, an X thread and a devlog about your week, written from your notes for you to review. Pulse never posts for you.
 - **Standup**: a short Yesterday, Today and Blockers draft from your latest completed daily note. Run `skills/standup/SKILL.md` when you need a team update; it never sends the draft.
 - **Brag document**: a review draft for a date range, grouped by project, with outcomes, decisions and hard bugs fixed. Every claim links to its daily note. Run `skills/brag/SKILL.md --from YYYY-MM-DD --to YYYY-MM-DD`; it never sends the draft.
+- **Estimated timesheet**: captured Claude Code hours per project, with configurable gaps and rounding. Run `skills/timesheet/SKILL.md` for a JSON, Markdown or CSV draft.
 - **Rules suggestions**: turns the `Rule:` entries your notes hold for a project into proposed additions to that project's CLAUDE.md. Install with `python3 skills/setup/install.py rules`, then run `/pulse-rules` inside the project; nothing is written without your approval.
 
 More can follow the same pattern: small skills that read your notes. They are all possible because your history is plain files you own, not locked inside an app.
@@ -99,6 +98,7 @@ skills/
   posts/          drafts a LinkedIn post, an X thread and a devlog
   standup/        drafts a team update from the latest completed daily note
   brag/           drafts a sourced review document for a date range
+  timesheet/      estimates captured Claude Code hours per project
   recall/         answers questions from your notes
   rules/          proposes CLAUDE.md additions from your notes
   shared/         code and the writing guide the skills share

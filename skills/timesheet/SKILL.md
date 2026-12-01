@@ -16,12 +16,13 @@ python3 skills/timesheet/timesheet.py --since 2026-06-01 --until 2026-06-30 --fo
 
 With no dates, use the last completed Monday-Sunday week in the timezone in
 `~/.pulse/config.yaml` (`PULSE_TZ` overrides it). Provide both dates for an explicit
-inclusive range. Tables have one column per calendar date, including weekends
+inclusive range of at most 366 days. Tables have one column per calendar date, including weekends
 and ranges longer than a week.
 
 The script reads credentials through the same helper as digest and fetches
 `/all` in chunks of at most 24 hours. It includes processed rows, never marks
-rows processed, and writes no files. Project labels use the same mappings,
+rows processed, and writes no files. It fetches one idle gap before the start
+to establish the previous turn; those earlier turns are never counted themselves. Project labels use the same mappings,
 path rules and scratch-folder resolution as the daily notes. Prompt and response
 text never appear in the output. Deployment verification probes are excluded.
 

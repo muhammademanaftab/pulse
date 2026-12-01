@@ -16,23 +16,23 @@ import re
 import sys
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (cfg_get, clean_label, convex_creds, fetch_convex_range, get_tz,
                     is_install_probe, load_config, load_labels, normalize, pulse_home,
-                    resolve_labels, utf8_stdio)
+                    resolve_labels, resolve_week_end, utf8_stdio)
 
 NOTICE = "Estimated hours of captured Claude Code activity, not tracked or billable time."
 MAX_RANGE_MS = 24 * 60 * 60 * 1000
 
 
-def period(since, until, today):
+def period(since, until, tz):
     if (since is None) != (until is None):
         raise ValueError("provide both --since and --until")
     if since is None:
-        end = today - timedelta(days=today.weekday() + 1)
+        end = resolve_week_end(None, tz)
         return end - timedelta(days=6), end
     try:
         if not all(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", x) for x in (since, until)):
@@ -42,6 +42,8 @@ def period(since, until, today):
         raise ValueError("--since and --until must be real YYYY-MM-DD dates") from None
     if start > end or end == date.max:
         raise ValueError("--until must be on or after --since and before 9999-12-31")
+    if (end - start).days >= 366:
+        raise ValueError("date range must not exceed 366 days")
     return start, end
 
 
@@ -63,12 +65,17 @@ def fetch_events(url, token, start_ms, end_ms):
     return rows
 
 
-def estimate(rows, labels, start, end, tz, idle_gap=30, rounding=15, lead_in=5):
-    for name, value, minimum in (("idle-gap", idle_gap, 1), ("rounding", rounding, 1), ("lead-in", lead_in, 0)):
+def check_options(idle_gap, rounding, lead_in):
+    limits = (("idle-gap", idle_gap, 1), ("rounding", rounding, 1), ("lead-in", lead_in, 0))
+    for name, value, minimum in limits:
         if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
             raise ValueError(f"--{name} must be an integer of at least {minimum} minutes")
     if lead_in > idle_gap:
         raise ValueError("--lead-in cannot exceed --idle-gap")
+
+
+def estimate(rows, labels, start, end, tz, idle_gap=30, rounding=15, lead_in=5):
+    check_options(idle_gap, rounding, lead_in)
     start_ms, end_ms = bounds(start, end, tz)
     seen, events = set(), []
     for row in rows:
@@ -77,7 +84,7 @@ def estimate(rows, labels, start, end, tz, idle_gap=30, rounding=15, lead_in=5):
         stamp = row.get("ts")
         if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or not math.isfinite(stamp):
             raise ValueError("an event has no finite numeric ts timestamp")
-        if not start_ms <= stamp < end_ms:
+        if not start_ms - idle_gap * 60000 <= stamp < end_ms:
             continue
         event = normalize(row)
         if is_install_probe(event):
@@ -94,12 +101,16 @@ def estimate(rows, labels, start, end, tz, idle_gap=30, rounding=15, lead_in=5):
     previous = None
     for event, project in zip(events, projects):
         stamp = event["ts"]
-        left = previous if previous is not None and stamp - previous <= idle_gap * 60000 else stamp - lead_in * 60000
-        blocks.append([project, max(start_ms, left), stamp])
+        if previous is not None and stamp - previous <= idle_gap * 60000:
+            left = previous
+        else:
+            left = stamp - lead_in * 60000
+        if stamp >= start_ms:
+            blocks.append([project, max(start_ms, left), stamp])
         previous = stamp
     raw = defaultdict(lambda: defaultdict(int))
     for project, left, right in blocks:
-        raw[project]
+        raw.setdefault(project, defaultdict(int))
         while left < right:
             local_day = datetime.fromtimestamp(left / 1000, tz).date()
             midnight = int(datetime.combine(local_day + timedelta(days=1), time.min, tzinfo=tz).timestamp() * 1000)
@@ -119,7 +130,7 @@ def estimate(rows, labels, start, end, tz, idle_gap=30, rounding=15, lead_in=5):
     totals = {day: sum(p["minutes_by_day"][day] for p in output) for day in dates}
     return {"estimated": True, "notice": NOTICE, "since": start.isoformat(), "until": end.isoformat(),
             "timezone": str(tz), "idle_gap_minutes": idle_gap, "rounding_minutes": rounding,
-            "lead_in_minutes": lead_in, "event_count": len(events), "interval_count": len(blocks),
+            "lead_in_minutes": lead_in, "event_count": len(blocks), "interval_count": len(blocks),
             "dates": dates, "projects": output, "total_minutes_by_day": totals,
             "estimated_total_hours": round(sum(totals.values()) / 60, 4)}
 
@@ -129,7 +140,8 @@ def render(data, fmt):
         return json.dumps(data, ensure_ascii=False)
     header = ["Project (estimated Claude Code hours)", *data["dates"], "Estimated total hours"]
     rows = [[p["project"], *[f'{p["minutes_by_day"][d] / 60:.2f}' for d in data["dates"]],
-             f'{sum(p["minutes_by_day"].values()) / 60:.2f}'] for p in data["projects"] if any(p["minutes_by_day"].values())]
+             f'{sum(p["minutes_by_day"].values()) / 60:.2f}']
+            for p in data["projects"] if any(p["minutes_by_day"].values())]
     rows.append(["Total", *[f'{data["total_minutes_by_day"][d] / 60:.2f}' for d in data["dates"]],
                  f'{sum(data["total_minutes_by_day"].values()) / 60:.2f}'])
     if fmt == "csv":
@@ -138,13 +150,15 @@ def render(data, fmt):
         writer.writerow(header)
         for row in rows:
             label = row[0]
-            writer.writerow(["'" + label if label.startswith(("=", "+", "-", "@", "\t", "\r")) else label, *row[1:]])
+            safe_label = "'" + label if label.startswith(("=", "+", "-", "@", "\t", "\r")) else label
+            writer.writerow([safe_label, *row[1:]])
         return out.getvalue().rstrip("\n")
     def line(row):
         return "| " + " | ".join(str(cell).replace("|", "\\|").replace("\n", " ") for cell in row) + " |"
     settings = (f'Idle gap: {data["idle_gap_minutes"]} min; lead-in: {data["lead_in_minutes"]} min; '
                 f'rounding: nearest {data["rounding_minutes"]} min per project/day; timezone: {data["timezone"]}.')
-    return "\n\n".join([NOTICE, settings, "\n".join([line(header), line(["---"] * len(header)), *map(line, rows)])])
+    table = "\n".join([line(header), line(["---"] * len(header)), *map(line, rows)])
+    return "\n\n".join([NOTICE, settings, table])
 
 
 def main():
@@ -160,23 +174,33 @@ def main():
     cfg = load_config()
     tz = get_tz(cfg)
     try:
-        start, end = period(args.since, args.until, datetime.now(tz).date())
-        estimate([], {}, start, end, tz, args.idle_gap, args.rounding, args.lead_in)
+        start, end = period(args.since, args.until, tz)
+        check_options(args.idle_gap, args.rounding, args.lead_in)
         url, token, error = convex_creds()
         if error:
             raise ValueError(error)
-        labels = load_labels(os.path.expanduser(cfg_get(cfg, "project_labels", None, os.path.join(pulse_home(), "project-labels.yaml"))))
+        label_path = cfg_get(cfg, "project_labels", None, os.path.join(pulse_home(), "project-labels.yaml"))
+        labels = load_labels(os.path.expanduser(label_path))
     except (ValueError, OverflowError, OSError) as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
         return 2
     try:
-        rows = fetch_events(url, token, *bounds(start, end, tz))
+        start_ms, end_ms = bounds(start, end, tz)
+        rows = fetch_events(url, token, start_ms - args.idle_gap * 60000, end_ms)
         result = estimate(rows, labels, start, end, tz, args.idle_gap, args.rounding, args.lead_in)
     except HTTPError as error:
         print(json.dumps({"error": f"fetch failed: HTTP {error.code}"}), file=sys.stderr)
         return 1
+    except (URLError, TimeoutError, OSError) as error:
+        reason = error.reason if isinstance(error, URLError) else str(error)
+        print(json.dumps({"error": f"fetch failed: {reason}"}), file=sys.stderr)
+        return 1
+    except ValueError as error:
+        print(json.dumps({"error": str(error)}), file=sys.stderr)
+        return 1
     except Exception as error:
-        print(json.dumps({"error": f"could not build timesheet ({type(error).__name__}); check the deployment and event data"}), file=sys.stderr)
+        message = f"could not build timesheet ({type(error).__name__}); check the deployment and event data"
+        print(json.dumps({"error": message}), file=sys.stderr)
         return 1
     print(render(result, args.format))
     return 0

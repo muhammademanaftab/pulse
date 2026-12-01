@@ -4,13 +4,13 @@ import contextlib
 import csv
 import io
 import json
+import os
 import sys
 from datetime import date, datetime, timezone
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from test_digest import REPO, load
-import os
 
 t = load('timesheet', os.path.join(REPO, 'skills', 'timesheet', 'timesheet.py'))
 DAY = date(2026, 6, 1)
@@ -74,11 +74,13 @@ def test_labels_probes_and_empty_week():
 
 
 def test_period_and_invalid_input():
-    assert t.period(None, None, date(2026,6,7)) == (date(2026,5,25), date(2026,5,31))
-    assert t.period(None, None, date(2026,6,8)) == (DAY, date(2026,6,7))
+    with patch.object(t, 'resolve_week_end', return_value=date(2026, 6, 7)) as resolve:
+        assert t.period(None, None, timezone.utc) == (DAY, date(2026, 6, 7))
+        resolve.assert_called_once_with(None, timezone.utc)
+    assert t.period('2024-01-01', '2024-12-31', timezone.utc) == (date(2024, 1, 1), date(2024, 12, 31))
     for args in [('2026-06-01',None), ('bad','2026-06-02'), ('2026-06-02','2026-06-01')]:
         try:
-            t.period(*args, today=DAY)
+            t.period(*args, tz=timezone.utc)
             assert False, args
         except ValueError:
             pass
@@ -140,9 +142,53 @@ def test_interleaved_projects_and_zero_rounding():
     assert len(list(csv.reader(io.StringIO(t.render(got, 'csv'))))) == 2
 
 
-if __name__ == '__main__':
+def test_range_start_uses_previous_turn_without_counting_it():
+    rows = [event('2026-06-15T23:40:00+00:00', 'Previous'),
+            event('2026-06-16T00:10:00+00:00', 'Current')]
+    day = date(2026, 6, 16)
+    narrow = t.estimate(rows, {}, day, day, timezone.utc, rounding=1)
+    wide = t.estimate(rows, {}, date(2026, 6, 15), day, timezone.utc, rounding=1)
+    assert narrow['total_minutes_by_day']['2026-06-16'] == 10
+    assert narrow['total_minutes_by_day']['2026-06-16'] == wide['total_minutes_by_day']['2026-06-16']
+    assert narrow['event_count'] == narrow['interval_count'] == 1
+    assert [p['project'] for p in narrow['projects']] == ['Current']
+
+
+def test_oversized_range_refused_before_network():
+    with patch.object(t, 'utf8_stdio'), patch.object(t, 'load_config', return_value={}), \
+         patch.object(t, 'fetch_events', side_effect=AssertionError('network called')), \
+         patch.object(sys, 'argv', ['timesheet', '--since', '2020-01-01', '--until', '2026-11-22']), \
+         contextlib.redirect_stderr(io.StringIO()) as err:
+        assert t.main() == 2
+        assert '366' in json.loads(err.getvalue())['error']
+
+
+def test_cli_fetches_lookback_and_reports_errors():
+    from urllib.error import URLError
+    for failure, expected in [(URLError('offline'), 'offline'), (TimeoutError('timed out'), 'timed out'),
+                              (OSError('unreachable'), 'unreachable'), (ValueError('bad rows'), 'bad rows')]:
+        with patch.object(t, 'utf8_stdio'), patch.object(t, 'load_config', return_value={}), \
+             patch.object(t, 'convex_creds', return_value=('https://example.invalid', 'synthetic', None)), \
+             patch.object(t, 'load_labels', return_value={}), \
+             patch.object(t, 'get_tz', return_value=timezone.utc), \
+             patch.object(t, 'fetch_events', side_effect=failure) as fetch, \
+             patch.object(sys, 'argv', ['timesheet', '--since', '2026-06-16', '--until', '2026-06-16']), \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            assert t.main() == 1
+            assert expected in json.loads(err.getvalue())['error']
+            begin, end = t.bounds(date(2026, 6, 16), date(2026, 6, 16), timezone.utc)
+            assert fetch.call_args.args[2:] == (begin - 30 * 60000, end)
+
+
+def main():
     tests = [v for k,v in sorted(globals().items()) if k.startswith('test_')]
     for fn in tests:
         fn()
         print('OK', fn.__name__)
     print(f'\n{len(tests)} passed')
+
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
