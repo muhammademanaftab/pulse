@@ -154,6 +154,21 @@ def test_range_start_uses_previous_turn_without_counting_it():
     assert [p['project'] for p in narrow['projects']] == ['Current']
 
 
+def test_a_day_is_the_same_in_any_range():
+    rows = [event('2026-06-15T23:40:00+00:00'), event('2026-06-16T00:10:00+00:00'),
+            event('2026-06-16T23:58:00+00:00'), event('2026-06-17T00:20:00+00:00')]
+    days = [date(2026, 6, 15), date(2026, 6, 16), date(2026, 6, 17)]
+    wide = t.estimate(rows, {}, days[0], days[-1], timezone.utc, rounding=1)
+    assert list(wide['total_minutes_by_day'].values()) == [25, 17, 20]
+    for day in days:
+        alone = t.estimate(rows, {}, day, day, timezone.utc, rounding=1)
+        assert alone['total_minutes_by_day'] == {day.isoformat(): wide['total_minutes_by_day'][day.isoformat()]}
+    first = t.estimate(rows, {}, days[0], days[0], timezone.utc, rounding=1)
+    assert first['event_count'] == 1 and first['interval_count'] == 2
+    lead_in_only = t.estimate([event('2026-06-16T00:02:00+00:00')], {}, days[0], days[0], timezone.utc, rounding=1)
+    assert lead_in_only['total_minutes_by_day'] == {'2026-06-15': 3} and lead_in_only['event_count'] == 0
+
+
 def test_oversized_range_refused_before_network():
     with patch.object(t, 'utf8_stdio'), patch.object(t, 'load_config', return_value={}), \
          patch.object(t, 'fetch_events', side_effect=AssertionError('network called')), \
@@ -177,7 +192,7 @@ def test_cli_fetches_lookback_and_reports_errors():
             assert t.main() == 1
             assert expected in json.loads(err.getvalue())['error']
             begin, end = t.bounds(date(2026, 6, 16), date(2026, 6, 16), timezone.utc)
-            assert fetch.call_args.args[2:] == (begin - 30 * 60000, end)
+            assert fetch.call_args.args[2:] == (begin - 30 * 60000, end + 30 * 60000)
 
 
 def main():
@@ -186,7 +201,6 @@ def main():
         fn()
         print('OK', fn.__name__)
     print(f'\n{len(tests)} passed')
-
     return 0
 
 

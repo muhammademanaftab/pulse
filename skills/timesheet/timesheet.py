@@ -77,6 +77,7 @@ def check_options(idle_gap, rounding, lead_in):
 def estimate(rows, labels, start, end, tz, idle_gap=30, rounding=15, lead_in=5):
     check_options(idle_gap, rounding, lead_in)
     start_ms, end_ms = bounds(start, end, tz)
+    gap_ms = idle_gap * 60000
     seen, events = set(), []
     for row in rows:
         if not isinstance(row, dict):
@@ -84,7 +85,7 @@ def estimate(rows, labels, start, end, tz, idle_gap=30, rounding=15, lead_in=5):
         stamp = row.get("ts")
         if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or not math.isfinite(stamp):
             raise ValueError("an event has no finite numeric ts timestamp")
-        if not start_ms - idle_gap * 60000 <= stamp < end_ms:
+        if not start_ms - gap_ms <= stamp < end_ms + gap_ms:
             continue
         event = normalize(row)
         if is_install_probe(event):
@@ -97,16 +98,19 @@ def estimate(rows, labels, start, end, tz, idle_gap=30, rounding=15, lead_in=5):
         events.append(event)
     events.sort(key=lambda e: (e["ts"], e["id"], e["session"], e["project"]))
     projects = [clean_label(label) for label in resolve_labels(events, labels)]
-    blocks = []
-    previous = None
+    # Turns up to one idle gap outside the range only settle where an interval
+    # starts or ends, so a day's estimate is the same whatever range it is part of.
+    blocks, in_range, previous = [], 0, None
     for event, project in zip(events, projects):
         stamp = event["ts"]
-        if previous is not None and stamp - previous <= idle_gap * 60000:
+        if previous is not None and stamp - previous <= gap_ms:
             left = previous
         else:
             left = stamp - lead_in * 60000
-        if stamp >= start_ms:
-            blocks.append([project, max(start_ms, left), stamp])
+        if start_ms <= stamp < end_ms:
+            in_range += 1
+        if stamp >= start_ms and left < end_ms:
+            blocks.append([project, max(start_ms, left), min(end_ms, stamp)])
         previous = stamp
     raw = defaultdict(lambda: defaultdict(int))
     for project, left, right in blocks:
@@ -130,7 +134,7 @@ def estimate(rows, labels, start, end, tz, idle_gap=30, rounding=15, lead_in=5):
     totals = {day: sum(p["minutes_by_day"][day] for p in output) for day in dates}
     return {"estimated": True, "notice": NOTICE, "since": start.isoformat(), "until": end.isoformat(),
             "timezone": str(tz), "idle_gap_minutes": idle_gap, "rounding_minutes": rounding,
-            "lead_in_minutes": lead_in, "event_count": len(blocks), "interval_count": len(blocks),
+            "lead_in_minutes": lead_in, "event_count": in_range, "interval_count": len(blocks),
             "dates": dates, "projects": output, "total_minutes_by_day": totals,
             "estimated_total_hours": round(sum(totals.values()) / 60, 4)}
 
@@ -186,7 +190,8 @@ def main():
         return 2
     try:
         start_ms, end_ms = bounds(start, end, tz)
-        rows = fetch_events(url, token, start_ms - args.idle_gap * 60000, end_ms)
+        gap_ms = args.idle_gap * 60000
+        rows = fetch_events(url, token, start_ms - gap_ms, end_ms + gap_ms)
         result = estimate(rows, labels, start, end, tz, args.idle_gap, args.rounding, args.lead_in)
     except HTTPError as error:
         print(json.dumps({"error": f"fetch failed: HTTP {error.code}"}), file=sys.stderr)
