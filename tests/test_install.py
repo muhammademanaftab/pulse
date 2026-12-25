@@ -102,6 +102,13 @@ def test_install_hook_upgrades_an_older_install_and_keeps_its_copy_working():
             assert settings["theme"] == "dark" and settings["hooks"]["Stop"][0]["hooks"][1] == other
 
 
+def test_login_instructions_give_one_command_that_picks_a_project():
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        setup.print_login_instructions()
+    assert f'cd "{setup.BACKEND}"' in out.getvalue(), out.getvalue()
+    assert "npx convex dev --once --configure --dev-deployment cloud\n" in out.getvalue(), out.getvalue()
+
+
 def test_installed_copy_is_the_capture_script_in_this_repo():
     with installation():
         install_hook()

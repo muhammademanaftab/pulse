@@ -82,10 +82,14 @@ def deployment_ready() -> bool:
 def print_login_instructions() -> None:
     print(
         "\n3. Convex needs a one-time login (the only manual step).\n"
-        "   Run these in your terminal, then re-run this script:\n\n"
-        f"     cd {BACKEND}\n"
-        "     npx convex login\n"
-        "     npx convex dev --once --dev-deployment cloud\n")
+        "   Open a separate terminal window (it asks questions), run these, then re-run\n"
+        "   this script:\n\n"
+        f'     cd "{BACKEND}"\n'
+        "     npx convex dev --once --configure --dev-deployment cloud\n\n"
+        "   It logs you in through the browser, then asks for a project (and a team, if you\n"
+        "   have several). If you already have a Pulse project, even from a try that stopped\n"
+        "   halfway, choose the existing one. Otherwise create a new one and name it pulse.\n"
+        "   Answer no if it offers to set up Convex AI files.\n")
 
 
 def resolve_token() -> str:
@@ -192,7 +196,9 @@ def verify(url: str, token: str) -> None:
         else:
             print(f"   warning: unexpected response: {body}")
     except Exception as e:
-        die(f"probe POST failed: {e}\n  Check CONVEX_URL is the .site URL and the token matches.")
+        die(f"probe POST failed: {e}\n  Check CONVEX_URL is the .site URL and the token matches.\n"
+            "  If the Convex setup stopped halfway, finish it in a separate terminal window, then "
+            f're-run:\n    cd "{BACKEND}"\n    npx convex dev --once')
 
 
 def cmd_capture() -> int:

@@ -18,15 +18,24 @@ Run everything from the repo root. Do the phases in order.
    python3 skills/setup/install.py
    ```
 
-2. If it prints the Convex login commands (no deployment yet), have the user run them
-   in their terminal (the `! ` prefix runs in this session), then re-run the script:
+2. If it prints the Convex login commands (no deployment yet), ask the user to open a
+   separate terminal window and run them there. Give them the `cd` line exactly as the
+   script printed it (it has the full path), then:
 
    ```
-   ! cd backend && npx convex login
-   ! cd backend && npx convex dev --once --dev-deployment cloud
+   npx convex dev --once --configure --dev-deployment cloud
    ```
 
-   The second asks them to pick a team and name the project (suggest `pulse`).
+   Do not run this yourself or suggest the `! ` prefix: the command asks questions, and
+   it stops with an error when there is no interactive terminal. It opens the browser
+   login, then asks for a project (and a team, if they have several):
+
+   - Already has a Pulse project (an earlier install, or a first try that stopped
+     halfway): choose the existing project.
+   - Otherwise: create a new project and name it `pulse`.
+   - If it offers to set up Convex AI files, answer no.
+
+   When they say it finished, re-run the script from step 1.
 
 3. When it finishes (creds written, hook installed, probe verified), tell them: capture
    is live, every Claude Code turn now records to their Convex, silent, logs at
@@ -98,8 +107,8 @@ Run everything from the repo root. Do the phases in order.
 
 - Never hand-edit `~/.claude/settings.json` or `~/.pulse/config.yaml`; `install.py`
   writes both safely (it backs up, keeps the user's other settings, and can be re-run).
-- The only steps the user does themselves: the Convex login (Phase 1) and the
-  claude.ai routine UI (Phase 3). Everything else is yours to run.
+- The only steps the user does themselves: the Convex login and project choice in a
+  separate terminal window (Phase 1) and the claude.ai routine UI (Phase 3). Everything else is yours to run.
 - The Phase 2 first note is preview-only: never push or mark rows processed during setup.
 - If `install.py` stops with an error, relay its exact message; do not guess around it.
 
