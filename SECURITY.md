@@ -25,10 +25,15 @@ your Convex deployment:
   shapes: private key blocks, passwords inside connection URLs, AWS / GitHub /
   GitLab / Slack (including webhook URLs) / Stripe / Google API / Hugging Face /
   SendGrid / npm / Telegram bot / Linear / Shopify / PyPI / Docker Hub /
-  Groq / Replicate / Perplexity keys and tokens, OpenAI-style keys, JWTs,
+  Groq / Replicate / Perplexity / Supabase / xAI / Notion / Figma / Atlassian /
+  Vercel (`vcp_`) / Firecrawl / Tavily / Convex deploy / Discord bot / Sentry /
+  Resend / age keys and tokens, Google OAuth client secrets and access tokens,
+  Stripe webhook secrets, Discord webhook URLs, OpenAI-style keys, JWTs,
   `Bearer` and `Basic` headers, `key=value` and `"key": "value"` assignments
   for api-key / token / secret / password / pass / pwd / passphrase / credential
-  (quoted values may contain spaces), `Cookie` / `Set-Cookie` and other
+  (quoted values may contain spaces), the same for `SECRET_KEY_BASE`,
+  `ENCRYPTION_KEY`, `PRIVATE_KEY`, `*_SERVICE_ROLE_KEY` and `*_DEPLOY_KEY` when the
+  value contains a digit and is not a file path, `Cookie` / `Set-Cookie` and other
   `Authorization` headers, `mysql -p...` and `curl -u user:...` passwords,
   and long hex runs (a 40-character git commit SHA is left alone). Matches become
   `[REDACTED:<kind>]`.

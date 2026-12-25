@@ -85,6 +85,17 @@ NOT_AN_ENV_LOOKUP = (
     r"(?!['\"]?(?:process\.env|os\.environ|os\.getenv|\$\{?[A-Za-z_]|undefined\b|null\b|None\b"
     r"|\[REDACTED:))")
 
+TOKEN_START = r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))"
+HAS_UPPERCASE = r"(?=[A-Za-z0-9_-]{0,30}[A-Z])"
+SECRET_KEY_NAME = (
+    r"(?:secret[_-]?key[_-]?base|encryption[_-]?key|private[_-]?key"
+    r"|service[_-]?role[_-]?key|deploy[_-]?key)")
+KEY_VALUE_CHAR = r"[^\s'\"`\\,;$(){}\[\]<>|]"
+NOT_A_PATH_OR_CALL = (
+    r"(?=" + KEY_VALUE_CHAR + r"{0,63}[0-9])"
+    r"(?![~.]{1,2}/|[A-Za-z]:/|(?-i:/?(?:[a-z_.-]{3,40}|Users|Volumes)/)|[A-Za-z][A-Za-z0-9+.-]{1,20}://"
+    r"|id_(?:rsa|dsa|ecdsa|ed25519)|" + KEY_VALUE_CHAR + r"{0,100}(?:[(\[{<]|\.(?:pem|key|p8|p12|pfx|json|txt)\b))")
+
 REDACT_PATTERNS = (
     ("private-key", re.compile(
         r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?"
@@ -104,6 +115,28 @@ REDACT_PATTERNS = (
         r"|lin_api_[A-Za-z0-9]{40}\b|shp(?:at|ca|pa)_[A-Za-z0-9]{32}\b"
         r"|pypi-[A-Za-z0-9_-]{85,}|dckr_pat_[A-Za-z0-9_-]{27}(?![A-Za-z0-9_-])"
         r"|gsk_[A-Za-z0-9]{52}\b|r8_[A-Za-z0-9]{37}\b|pplx-[A-Za-z0-9]{48}\b)")),
+    ("webhook", re.compile(
+        r"https?://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v[0-9]{1,2}/)?webhooks/"
+        r"[0-9]{17,20}/[A-Za-z0-9_-]{20,}")),
+    ("token", re.compile(
+        TOKEN_START + r"(?:sbp_(?:[a-z0-9]{1,10}_)?[A-Za-z0-9]{32,}"
+        r"|sb_secret_" + HAS_UPPERCASE + r"[A-Za-z0-9_-]{28,}"
+        r"|whsec_[A-Za-z0-9+/]{24,}={0,2}"
+        r"|GOCSPX-" + HAS_UPPERCASE + r"[A-Za-z0-9_-]{20,}"
+        r"|ya29\.(?:[A-Za-z0-9]{1,4}\.)?[A-Za-z0-9_-]{20,}"
+        r"|xai-" + HAS_UPPERCASE + r"[A-Za-z0-9_-]{40,}"
+        r"|ntn_[A-Za-z0-9]{40,}"
+        r"|figd_" + HAS_UPPERCASE + r"[A-Za-z0-9_-]{36,}"
+        r"|ATATT3[A-Za-z0-9+/=_-]{50,}"
+        r"|vcp_" + HAS_UPPERCASE + r"[A-Za-z0-9_-]{40,}"
+        r"|fc-[a-f0-9]{32}(?![A-Za-z0-9])"
+        r"|tvly-(?:[A-Za-z0-9]{1,10}-){0,2}[A-Za-z0-9]{28,}"
+        r"|(?:prod|dev|preview|project):[a-z0-9_-]{1,64}(?::[a-z0-9_-]{1,64})?\|"
+        + HAS_UPPERCASE + r"[A-Za-z0-9+/_-]{20,}={0,2}"
+        r"|(?:[MNO][DTjz][AEIMQUYcgk][w-z0-5]){5,6}[A-Za-z0-9]{0,3}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}"
+        r"|AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}"
+        r"|sntry[a-z]_[A-Za-z0-9+/=_]{40,}"
+        r"|re_" + HAS_UPPERCASE + r"[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}(?![A-Za-z0-9_]))")),
     ("bearer", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}", re.I)),
     ("basic-auth", re.compile(r"\bBasic\s+[A-Za-z0-9+/]{16,}={0,2}")),
     ("assignment", re.compile(
@@ -112,6 +145,14 @@ REDACT_PATTERNS = (
         r"\b['\"]?\s*[=:]\s*" + NOT_AN_ENV_LOOKUP +
         r"['\"]?)(?:(?=[^\s)\]},;+])(?:(?<=\")[^\"\r\n]{8,200}(?=\")|(?<=')[^'\r\n]{8,200}(?='))"
         r"|[^\s'\"]{8,})", re.I)),
+    ("assignment", re.compile(
+        r"(" + SECRET_KEY_NAME.upper()
+        + r"\b(?:=(?:\\?['\"])?|(?:\\?['\"])?\s*[=:]\s*\\?['\"]))"
+        + NOT_A_PATH_OR_CALL + KEY_VALUE_CHAR + r"{8,}(?<![.:!?])")),
+    ("assignment", re.compile(
+        r"(" + SECRET_KEY_NAME + r"\b(?:\\?['\"])?\s*[=:]\s*"
+        r"(?:\\?['\"]|(?![a-z]{3,20}[_-])(?=[A-Za-z0-9+/=_-]{24})))"
+        + NOT_A_PATH_OR_CALL + KEY_VALUE_CHAR + r"{16,}(?<![.:!?])", re.I)),
     ("password", re.compile(
         r"((?<![A-Za-z0-9])(?:pass|pwd|credentials?)(?:[_-][A-Za-z0-9_]{1,40})?"
         r"['\"]?\s*[=:]\s*" + NOT_AN_ENV_LOOKUP + r"(?!['\"]?(?:[~.]{0,2}/|[A-Za-z]:[\\/]))"
