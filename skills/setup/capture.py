@@ -23,12 +23,14 @@ Credentials live in `~/.pulse/.env` (written by skills/setup/install.py):
     CONVEX_TOKEN=<the deployment's INGEST_TOKEN>
 
 Each event is saved to `~/.pulse/outbox/<event_id>.json` just before it is sent and
-deleted once the server has accepted it, so a turn is not lost when the network or
-the server is down. The file is exactly what would be sent: already redacted and
-truncated. The folder is 0700 and its files 0600. After a successful send the hook
-retries up to 5 older files. It deletes a file unsent if the server answers 400 or
-413, if its folder is now in the ignore list, if it is not valid JSON, or, oldest
-first, when the outbox passes 50 MB. Uninstalling Pulse leaves the outbox in place.
+deleted once the server has answered that it stored it, so a turn is not lost when
+the network or the server is down. The file is exactly what would be sent: already
+redacted and truncated. The folder is 0700 and its files 0600. After a successful
+send the hook retries up to 5 waiting files; one that fails again moves to the back.
+It deletes a file unsent if the server answers 400 or 413, if its folder is now in
+the ignore list, if it is not a valid event, if it is a partly written file over an
+hour old, or, from the front, when the outbox passes 50 MB. Uninstalling Pulse
+leaves the outbox in place.
 
 Local-first to install and dependency-free: standard library only, no pip
 install. Never raises into the session: all work is wrapped, failures are logged
@@ -46,7 +48,7 @@ import sys
 import time
 from contextlib import suppress
 from datetime import datetime, timezone
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 ENV_FILE = os.path.expanduser("~/.pulse/.env")
@@ -57,6 +59,7 @@ MAX_LOG_BYTES = 5 * 1024 * 1024
 MAX_OUTBOX_BYTES = 50 * 1024 * 1024
 MAX_BACKLOG_SENDS = 5
 BACKLOG_SECONDS = 5
+MAX_PARTIAL_FILE_SECONDS = 3600
 POST_TIMEOUT_SECONDS = 5
 NEVER_ACCEPTED_STATUSES = {400, 413}
 MAX_FIELD_CHARS = 100_000
@@ -217,32 +220,39 @@ def normalized_folder(folder: str) -> str:
     return os.path.normcase(os.path.realpath(expanded))
 
 
+def read_ignore_list() -> list[str]:
+    try:
+        with open(IGNORE_FILE, encoding="utf-8") as f:
+            folders = [line.strip() for line in f
+                       if line.strip() and not line.lstrip().startswith("#")]
+    except FileNotFoundError:
+        if not os.path.lexists(IGNORE_FILE):
+            return []
+        raise
+    return [normalized_folder(folder) for folder in folders]
+
+
+def is_listed(cwd: str, ignored: list[str]) -> bool:
+    if not ignored:
+        return False
+    current = normalized_folder(cwd)
+    for folder in ignored:
+        try:
+            matches = os.path.commonpath((current, folder)) == folder
+        except ValueError:
+            continue
+        if matches:
+            log(f"skipping ignored folder: {os.path.basename(current) or current!r}")
+            return True
+    return False
+
+
 def is_ignored_folder(cwd: str) -> bool:
     try:
-        try:
-            with open(IGNORE_FILE, encoding="utf-8") as f:
-                folders = [line.strip() for line in f
-                           if line.strip() and not line.lstrip().startswith("#")]
-        except FileNotFoundError:
-            if not os.path.lexists(IGNORE_FILE):
-                return False
-            raise
-        if not folders:
-            return False
-        current = normalized_folder(cwd)
-        ignored = [normalized_folder(folder) for folder in folders]
-        for folder in ignored:
-            try:
-                matches = os.path.commonpath((current, folder)) == folder
-            except ValueError:
-                continue
-            if matches:
-                log(f"skipping ignored folder: {os.path.basename(current) or current!r}")
-                return True
+        return is_listed(cwd, read_ignore_list())
     except (OSError, ValueError):
         log("capture skipped: could not read or validate ~/.pulse/ignore")
         return True
-    return False
 
 
 def load_env() -> tuple[str | None, str | None]:
@@ -400,7 +410,7 @@ def render_assistant(parsed: list[dict], start: int) -> tuple[str, str | None]:
     return "\n".join(parts).strip(), model or "claude-code"
 
 
-def extract_from_transcript(path: str) -> tuple[str | None, str | None, str | None]:
+def extract_from_transcript(path: str, prompt_id: str | None = None) -> tuple[str | None, str | None, str | None]:
     parsed = []
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -413,29 +423,24 @@ def extract_from_transcript(path: str) -> tuple[str | None, str | None, str | No
                 continue
             if isinstance(entry, dict):
                 parsed.append(entry)
-    if not parsed:
-        return None, None, None
 
-    last_user_idx = -1
-    last_user_text: str | None = None
-    for i in range(len(parsed) - 1, -1, -1):
-        entry = parsed[i]
-        if entry.get("type") != "user" and "permissionMode" not in entry:
-            continue
-        text = extract_user_text(entry)
-        if text:
-            last_user_idx = i
-            last_user_text = text
-            break
-
-    if last_user_idx == -1 or last_user_text is None:
+    prompts = [(i, text) for i, entry in enumerate(parsed)
+               if (entry.get("type") == "user" or "permissionMode" in entry)
+               and (text := extract_user_text(entry))]
+    if not prompts:
         return None, None, None
+    matching = [n for n, (i, _) in enumerate(prompts)
+                if prompt_id and parsed[i].get("promptId") == prompt_id]
+    current = matching[-1] if matching else len(prompts) - 1
+    start, typed = prompts[current]
+    if current + 1 < len(prompts):
+        parsed = parsed[:prompts[current + 1][0]]
 
-    response, model = render_assistant(parsed, last_user_idx)
-    if not response and (model is None or last_user_text.startswith("/")):
+    response, model = render_assistant(parsed, start)
+    if not response and (model is None or typed.startswith("/")):
         return None, None, None
-    queued = [text for entry in parsed[last_user_idx + 1:] if (text := extract_queued_text(entry))]
-    return "\n\n".join([last_user_text, *queued]), response, model
+    queued = [text for entry in parsed[start + 1:] if (text := extract_queued_text(entry))]
+    return "\n\n".join([typed, *queued]), response, model
 
 
 def post_event(url: str, token: str, payload: dict) -> None:
@@ -450,6 +455,12 @@ def post_event(url: str, token: str, payload: dict) -> None:
         method="POST",
     )
     with urlopen(req, timeout=POST_TIMEOUT_SECONDS) as resp:
+        try:
+            stored = json.loads(resp.read()).get("ok") is True
+        except (ValueError, AttributeError):
+            stored = False
+        if not stored:
+            raise URLError("the reply did not come from Pulse")
         log(
             f"sent prompt={len(payload.get('message') or '')}c "
             f"response={len(payload.get('response') or '')}c status={resp.status}"
@@ -488,6 +499,9 @@ def save_to_outbox(payload: dict) -> str:
 
 
 def trim_outbox() -> None:
+    for modified_ns, path, _ in outbox_files():
+        if path.endswith(".tmp") and time.time() - modified_ns / 1e9 > MAX_PARTIAL_FILE_SECONDS:
+            remove_file(path)
     files = outbox_files()
     excess = sum(size for _, _, size in files) - MAX_OUTBOX_BYTES
     for _, path, size in files:
@@ -516,6 +530,11 @@ def deliver(url: str, token: str, payload: dict, path: str) -> str:
 
 
 def send_backlog(url: str, token: str, started: float) -> None:
+    try:
+        ignored = read_ignore_list()
+    except (OSError, ValueError):
+        log("waiting turns not sent: could not read or validate ~/.pulse/ignore")
+        return
     sends = 0
     for _, path, _ in outbox_files():
         if sends == MAX_BACKLOG_SENDS or time.monotonic() - started >= BACKLOG_SECONDS:
@@ -527,22 +546,26 @@ def send_backlog(url: str, token: str, started: float) -> None:
                 payload = json.load(f)
         except OSError:
             continue
-        except ValueError:
+        except (ValueError, RecursionError):
             payload = None
         if not isinstance(payload, dict):
             log("deleted an outbox file that is not a valid event")
             remove_file(path)
             continue
-        if is_ignored_folder(payload.get("project_path", "")):
+        try:
+            listed = is_listed(payload.get("project_path"), ignored)
+        except (OSError, ValueError):
+            continue
+        if listed:
             remove_file(path)
             continue
         sends += 1
         outcome = deliver(url, token, payload, path)
-        if outcome == "unreachable":
-            return
-        if outcome == "failed":
+        if outcome in ("failed", "unreachable"):
             with suppress(OSError):
                 os.utime(path)
+        if outcome == "unreachable":
+            return
 
 
 def claude_code_folder(hook_input: dict) -> str:
@@ -554,7 +577,8 @@ def claude_code_turn(hook_input: dict) -> dict | None:
     if not transcript_path or not os.path.isfile(transcript_path):
         log(f"transcript not found: {transcript_path}")
         return None
-    prompt, response, model = extract_from_transcript(transcript_path)
+    prompt, response, model = extract_from_transcript(
+        transcript_path, hook_input.get("prompt_id"))
     if not prompt:
         log("no real user prompt found, skipping")
         return None
@@ -569,12 +593,14 @@ ADAPTERS = {
 
 def build_event(source: str, cwd: str, turn: dict) -> dict:
     project, username = get_git_info(cwd)
+    prompt, response = (turn[field].encode("utf-8", "replace").decode("utf-8")
+                        for field in ("prompt", "response"))
     return {
         "username": username,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "event_id": make_event_id(turn["session_id"], turn["prompt"], turn["response"]),
-        "message": truncate(redact(turn["prompt"])),
-        "response": truncate(redact(turn["response"])),
+        "event_id": make_event_id(turn["session_id"], prompt, response),
+        "message": truncate(redact(prompt)),
+        "response": truncate(redact(response)),
         "project": project,
         "project_path": cwd,
         "session_id": turn["session_id"],
