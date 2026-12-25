@@ -260,6 +260,14 @@ def test_last_prompt_is_used_when_no_id_matches():
     entries = [user("one"), assistant([text("answer one")]), user("two"), assistant([text("answer two")])]
     for prompt_id in ("unknown", "", None):
         assert extract(entries, prompt_id)[:2] == ("two", "answer two"), prompt_id
+    entries[2]["promptId"] = "p2"
+    assert extract(entries, None)[:2] == ("two", "answer two")
+
+
+def test_last_prompt_wins_when_two_share_an_id():
+    entries = [typed("one", "p1"), assistant([text("answer one")]),
+               typed("two", "p1"), assistant([text("answer two")])]
+    assert extract(entries, "p1")[:2] == ("two", "answer two")
 
 
 def test_hook_passes_its_prompt_id_to_the_transcript():
