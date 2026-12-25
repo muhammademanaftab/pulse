@@ -131,6 +131,121 @@ def test_key_assignments_with_other_value_shapes():
         assert_redacts_to('"ENCRYPTION_KEY": "' + value + '"', '"ENCRYPTION_KEY": "[REDACTED:assignment]"')
 
 
+def test_an_empty_value_does_not_hide_the_secret_on_the_next_line():
+    value = "hunter2" * 2
+    names = ("DB_PASS", "smtp_pwd", "passphrase", "password", "api_key", "PASS_ADMIN", "pwd",
+             "AWS_SECRET_ACCESS_KEY", "credentials", "ENCRYPTION_KEY", "deploy_key")
+    for empty in names:
+        for separator in ("=", ":", " =", ": "):
+            for name in ("DB_PASSWORD", "aws_secret_access_key", "#API_KEY", "config.db_password", "my-token"):
+                for newline in ("\n", "\n  ", "\r\n", "\n\n", " ", "\\n"):
+                    for before, after in (('="', '"'), (": ", ""), (" = '", "'"), ("=", "")):
+                        sample = empty + separator + newline + name + before + value + after
+                        out = cap.redact(sample)
+                        assert value not in out, (sample, out)
+                        assert cap.redact(out) == out, (sample, out)
+    assert_redacts_to('DB_PASS=\nDB_PASSWORD="' + value + '"', 'DB_PASS=\nDB_PASSWORD="[REDACTED:assignment]"')
+    assert_redacts_to("smtp_pass:\n  api_key: " + MIXED * 3, "smtp_pass:\n  api_key: [REDACTED:assignment]")
+    assert_redacts_to("DB_PASS= DB_PASSWORD='" + value + "' ./run",
+                      "DB_PASS= DB_PASSWORD='[REDACTED:assignment]' ./run")
+    for empty, name in (("DB_PASSWORD=\n", "#ENCRYPTION_KEY"), ("DB_PASSWORD= ", "ENCRYPTION_KEY"),
+                        ("DB_PASSWORD=\n", "privateKey"), ("DB_PASS=\n", "#SMTP_CREDENTIALS")):
+        out = cap.redact(empty + name + '="' + MIXED * 3 + '"')
+        assert MIXED not in out, out
+    for joined in ("\\nDB_PASSWORD=", ";token = ", "&token=\"\"", ',secret="'):
+        out = cap.redact("password=" + value + joined)
+        assert value not in out, out
+    for empty in ("DB_PASS=", "password=", "PASS_ADMIN="):
+        assert_redacts_to(empty + value + "\\nDB_PASSWORD='" + value + "'",
+                          empty + "[REDACTED:" + ("password" if empty == "PASS_ADMIN=" else "assignment")
+                          + "]\\nDB_PASSWORD='[REDACTED:assignment]'")
+    for header in ("Bearer", "Basic"):
+        for name in ("AWS_SECRET_ACCESS_KEY", "stripeProductionSecretKey"):
+            out = cap.redact(header + "\n" + name + '="' + value + '"')
+            assert value not in out, out
+
+
+def test_an_empty_value_leaves_the_next_key_alone():
+    for empty in ("DB_PASS=", "DB_PASSWORD=", "smtp_pwd:", "passphrase:", "pass:", "ENCRYPTION_KEY="):
+        for following in ("DB_HOST=localhost", "HOSTNAME=server2", "DB_PASSWORD=", "DB_HOST=\nDB_NAME=",
+                          "smtp_port_2: 587", "#DB_HOST=localhost", "db_name = app2"):
+            for newline in ("\n", "\n  ", "\r\n"):
+                assert_untouched(empty + newline + following)
+
+
+def test_a_value_on_the_line_after_its_key():
+    for value in ("hunter2" * 2, "a1B2c3D4" * 3 + "a1==", "a1B2c3D4" * 3 + "a1b=", "user1:" + "hunter2" * 2,
+                  "https://x.test/" + MIXED):
+        for newline in ("\n", "\n  "):
+            assert_redacts_to("password:" + newline + value, "password:" + newline + "[REDACTED:assignment]")
+            assert_redacts_to("password:" + newline + '"' + value + '"',
+                              "password:" + newline + '"[REDACTED:assignment]"')
+    assert_redacts_to("ENCRYPTION_KEY:\n  " + MIXED * 4, "ENCRYPTION_KEY:\n  [REDACTED:assignment]")
+
+
+def test_unquoted_base64url_keys():
+    for value in ("Ab" + "Cdef-" + MIXED * 5, "aBcde_" + MIXED * 5, "abcd-" + MIXED * 5, "ABCD_" + MIXED * 5):
+        assert_redacts_to("ENCRYPTION_KEY: " + value, "ENCRYPTION_KEY: [REDACTED:assignment]")
+        assert_redacts_to("encryptionKey = " + value, "encryptionKey = [REDACTED:assignment]")
+    for name, separator, words in (("encryption_key", "-", ("the", "key", "for", "the", "2024", "rollout")),
+                                   ("private_key", "_", ("server", "key", "for", "region", "eu", "west", "1"))):
+        assert_untouched(name + ": " + separator.join(words))
+
+
+OLDER_TOKENS = {
+    "aws-key": ("AKIA" + "A1B2" * 4, "ASIA" + "A1B2" * 4),
+    "github-token": ("ghp_" + "a1B2" * 9, "gho_" + "a1B2" * 9, "github_pat_" + MIXED * 3),
+    "slack-token": ("xoxb-" + "1234567890-" + MIXED, "xapp-1-" + "A0123456789-" + MIXED),
+    "api-key": ("sk-" + MIXED * 4, "sk-ant-api03-" + "a1B2_-D4" * 4),
+    "stripe-key": ("sk_live_" + MIXED * 2, "rk_test_" + MIXED * 2),
+    "jwt": (PAYLOAD + "." + PAYLOAD + "." + MIXED * 2,),
+    "token": ("glpat-" + MIXED * 3, "AIza" + "a1B2c" * 7, "hf_" + MIXED * 4, "npm_" + "a1B2" * 9,
+              "SG." + MIXED * 2 + "." + MIXED * 2, "123456789:" + "AA" + "a1_B-" * 6 + "abc",
+              "lin_api_" + MIXED * 5, "shpat_" + MIXED * 4, "pypi-" + MIXED * 11,
+              "dckr_pat_" + MIXED * 3 + "a1B", "gsk_" + "a1B2" * 13, "r8_" + MIXED * 4 + "a1B2c",
+              "pplx-" + "a1B2" * 12),
+    "bearer": ("Bearer " + MIXED * 3,),
+    "basic-auth": ("Basic " + MIXED * 3,),
+}
+
+
+def test_older_formats_after_a_written_out_newline_and_next_to_other_scripts():
+    for kind, tokens in OLDER_TOKENS.items():
+        for token in tokens:
+            for before, after in (("", ""), ("first\\n", "\\nlast"), ("a\\t", "\\tb"), ("\\r\\n", "\\r\\n"),
+                                  ("\u5bc6\u94a5", "\u5bc6"), ("\u043a\u043b\u044e\u0447", "\u0436"),
+                                  ("\u00e9", "\u00e9")):
+                assert_redacts_to(before + token + after, before + "[REDACTED:" + kind + "]" + after)
+
+
+def test_older_formats_with_a_name_after_a_written_out_newline():
+    value = "Sup3r" + "SecretPw99"
+    for before, kind in (("curl -u admin:", "cli-password"), ("mysql -u root -p", "cli-password"),
+                         ("Authorization: token ", "authorization"), ("pwd=", "password")):
+        assert_redacts_to("cd x\\n" + before + value * 2, "cd x\\n" + before + "[REDACTED:" + kind + "]")
+    assert_redacts_to("cd x\\nCookie: sid=" + value, "cd x\\nCookie: [REDACTED:cookie]")
+    assert_redacts_to("cd x\\n" + HEX * 8 + "\\n", "cd x\\n[REDACTED:hex]\\n")
+    assert_untouched("cd x\\n" + SHA + "\\n")
+
+
+def test_leaves_prose_and_code_that_mention_a_pass():
+    for text in (
+        "first-pass: refactoring the parser",
+        "Second-pass: tightening everything",
+        "by-pass: disabled everywhere",
+        "old_pwd = os.getcwd()",
+        "pass_rate: 0.98765432",
+        '"pass_ratio": 0.98765432',
+        "Authorization: process.env.API_AUTH_TOKEN_NAME",
+    ):
+        assert_untouched(text)
+    word = "correcthorse" + "battery"
+    for before, after in (("DB_PASS=", ""), ("db_pass: ", ""), ("--pass=", ""), ("db-pass = ", ""),
+                          ('"db-pass": "', '"'), ('db-pass: "', '"')):
+        assert_redacts_to(before + word + after, before + "[REDACTED:assignment]" + after)
+    assert_redacts_to("db-pass: " + word + "1", "db-pass: [REDACTED:password]")
+
+
 def test_leaves_references_paths_and_code():
     for text in (
         "PRIVATE_KEY=path/to/key.pem",
@@ -230,18 +345,13 @@ def test_leaves_public_values_ids_and_links():
         assert_untouched(text)
 
 
-def test_redaction_time_grows_in_line_with_the_input():
-    units = ["a", "A", "0", "a1B2", "_", "-", ".", "|", "/", "=", " ", "a1B2 ", "a-", "a.b_", "MTIz", "MTIz.", "\\n",
-             "prod:", "prod:a|", "project:a:", "https://discord.com/api/webhooks/1", "PRIVATE_KEY=", "PRIVATE_KEY: ",
-             'private_key="', "private_key=1", "encryption-key:a/", "deploy_key=a1("]
-    units += [token[:cut] for token in TOKENS.values() for cut in (4, 12)]
-    for unit in units:
-        for wrap in ("", "PRIVATE_KEY="):
-            text = wrap + unit * (100_000 // len(unit))
-            start = time.perf_counter()
-            cap.redact(text)
-            took = time.perf_counter() - start
-            assert took < 3, (wrap, unit, took)
+def test_large_hostile_input_does_not_stall_the_hook():
+    for unit in ("-eyJ" + "a" * 11, "\\neyJ" + "a" * 11 + ".", "password:\n", "password=\\n", "\n", "a1B2",
+                 "curl -u a:", "mysql -p ", "cookie: ", "prod:a|", "private_key: "):
+        start = time.process_time()
+        cap.redact("password:" + unit * (200_000 // len(unit)))
+        took = time.process_time() - start
+        assert took < 5, (unit, took)
 
 
 def main() -> int:

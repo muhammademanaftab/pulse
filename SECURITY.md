@@ -30,8 +30,9 @@ your Convex deployment:
   Resend / age keys and tokens, Google OAuth client secrets and access tokens,
   Stripe webhook secrets, Discord webhook URLs, OpenAI-style keys, JWTs,
   `Bearer` and `Basic` headers, `key=value` and `"key": "value"` assignments
-  for api-key / token / secret / password / pass / pwd / passphrase / credential
-  (quoted values may contain spaces), the same for `SECRET_KEY_BASE`,
+  where the key ends in api-key / access-key / token / secret / secret-key /
+  password / passwd / passphrase / `_pass` / `_pwd` (quoted values may contain
+  spaces), the same for `pass`, `pwd` and `credentials` keys, `SECRET_KEY_BASE`,
   `ENCRYPTION_KEY`, `PRIVATE_KEY`, `*_SERVICE_ROLE_KEY` and `*_DEPLOY_KEY` when the
   value contains a digit and is not a file path, `Cookie` / `Set-Cookie` and other
   `Authorization` headers, `mysql -p...` and `curl -u user:...` passwords,
@@ -41,10 +42,9 @@ your Convex deployment:
   through, and the patterns can occasionally redact harmless text that looks like a
   secret (a sha256 digest, a sentence like "password: correct-horse-battery"). Do not rely
   on it as your only control. If you paste a credential into a session, rotate it.
-  Passwords shorter than 8 characters are not caught, nor are bare secrets with no
-  recognised prefix or key name (such as an AWS secret key on its own). Values for
-  credential keys, and for keys that start with pass or pwd, are caught only if they
-  contain a digit, so prose like "First pass: refactoring" is left alone.
+  It works on known prefixes and key names, so a very short password, a password with
+  spaces that is not in quotes, or a bare secret with nothing to identify it is not
+  recognised.
   The redaction patterns live in `capture.py` (`REDACT_PATTERNS`) and are easy to
   extend for your own formats.
 - **Transport.** Capture and the digest refuse a non-`https://` `CONVEX_URL`, so the
