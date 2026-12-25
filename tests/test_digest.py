@@ -786,7 +786,7 @@ def test_mapping_beats_noise_pattern_and_bad_regex_warns():
     events = [{"ts": 1, "cwd": "/u/repo", "project": "repo", "session": "s"}]
     with contextlib.redirect_stderr(io.StringIO()) as err:
         assert dg.resolve_labels(events, labels) == ["Pulse"]
-        assert not dg.is_noise_folder({"cwd": "/u/x", "project": "x"}, labels)
+        assert not common.is_noise_folder({"cwd": "/u/x", "project": "x"}, labels)
     assert "bad regex" in err.getvalue(), err.getvalue()
 
 
@@ -800,10 +800,10 @@ def test_config_values_keep_a_hash_inside_quotes_or_without_a_space():
 
 
 def test_label_comments_keep_hash_in_values():
-    assert dg.strip_comment('  "C# Tools": Tools  # note') == '  "C# Tools": Tools  '
-    assert dg.strip_comment('  - regex: "^tmp#?$"') == '  - regex: "^tmp#?$"'
-    assert dg.strip_comment("# whole line") == ""
-    assert dg.strip_comment("  bobs-app: Bob's App  # personal") == "  bobs-app: Bob's App  "
+    assert common.strip_comment('  "C# Tools": Tools  # note') == '  "C# Tools": Tools  '
+    assert common.strip_comment('  - regex: "^tmp#?$"') == '  - regex: "^tmp#?$"'
+    assert common.strip_comment("# whole line") == ""
+    assert common.strip_comment("  bobs-app: Bob's App  # personal") == "  bobs-app: Bob's App  "
 
 
 def test_tag_allows_parentheses_in_project():
