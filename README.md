@@ -130,7 +130,9 @@ python3 skills/setup/install.py notes --repo ~/pulse-notes --create   # notes co
 python3 skills/setup/install.py recall                                # /pulse-recall
 ```
 
-After setup, capture is on and every session is recorded.
+After setup, capture is on and every session is recorded. One exception: a turn that ends
+in an API error is recorded only while the session stays open, so a one-shot `claude -p`
+that ends in one is usually missing.
 
 ## Upgrade
 
@@ -145,6 +147,11 @@ python3 skills/setup/install.py recall   # only if you use /pulse-recall
 If you use the cloud routines, open each one on claude.ai and replace its instructions
 with the new block from [routines/](routines/) (`digest.md`, `synth.md`, `posts.md`).
 Until you do, they keep working as before.
+
+Earlier routine runs may have left notes on `claude/` branches of your notes repo. Merge
+those branches into the default branch first, before the new instructions run. If a month
+hub or an index conflicts, keep the lines from both sides. If a project page conflicts,
+keep either side: the next digest rebuilds it.
 
 If your digest runs late in the evening, also move its trigger to early morning (for
 example 4:07 AM), so each day's note is ready the next morning. Keep the weekly synth on
@@ -195,8 +202,10 @@ The digest writes into your notes repo, never into this one:
 ```
 
 The nightly digest, the weekly synth and the weekly post drafts all run as claude.ai
-routines and work with your machine off. If a day fails or is missed, the next nightly
-runs try it again for 14 days. See [routines/](routines/) for the routines and the exact
+routines and work with your machine off. Each nightly run writes the 3 most recent days of
+the last 14 that are still waiting, so a day that failed or was missed is tried again.
+After an outage of more than about 10 days, digest the oldest days by hand: ask Claude to
+follow `skills/digest/SKILL.md` for the date. See [routines/](routines/) for the routines and the exact
 fields to fill in.
 
 ## Configuration

@@ -21,7 +21,8 @@ run a setup script" (capture) and "a cloud routine that clones the repo and runs
 digest SKILL" (notes), matching how Eman actually runs it.
 
 - **Capture (L0):** `skills/setup/capture.py` runs as a `Stop` hook (and `StopFailure`, for
-  turns that end in an API error, on Claude Code 2.1.78 or newer) in the user's
+  turns that end in an API error while the session stays open, on Claude Code 2.1.78 or
+  newer) in the user's
   `~/.claude/settings.json`, POSTing each turn to `{CONVEX_URL}/ingest`. Creds in
   `~/.pulse/.env`. Failed sends wait in `~/.pulse/outbox` and later turns retry them.
   No-ops if unconfigured, always exits 0 (never breaks a session).
@@ -40,7 +41,7 @@ digest SKILL" (notes), matching how Eman actually runs it.
   note to the user's notes repo, links it into a month hub + index, runs the three
   gates and a reviewer subagent, then commits/pushes and marks rows processed. With the
   argument `pending` (what the routine uses) it does this for each past day that still has
-  unprocessed rows: 14 days back, 3 days per run, oldest first.
+  unprocessed rows: 14 days back, the 3 most recent per run, the oldest of those first.
 - **Projects:** `skills/projects/projects.py sync` builds one page per project from the
   daily notes (kept About paragraph, everything else regenerated) and relinks the daily
   notes to it. The digest runs it after each note.

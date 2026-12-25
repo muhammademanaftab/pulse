@@ -40,7 +40,8 @@ Run everything from the repo root. Do the phases in order.
 3. When it finishes (creds written, hooks installed, probe verified), tell them: capture
    is live, every Claude Code turn now records to their Convex, silent, logs at
    `~/.pulse/capture.log`. If it printed that turns ending in an API error won't be
-   recorded, pass that on: updating Claude Code and re-running the script adds them.
+   recorded, pass that on with the fix it names. Even with that hook, such a turn is
+   recorded only while the session stays open, so a one-shot `claude -p` can miss it.
 
 ## Phase 2: Daily notes
 
@@ -85,16 +86,17 @@ Run everything from the repo root. Do the phases in order.
    - **Name:** `Pulse Daily Digest`
    - **Instructions:** paste the fenced block from `routines/digest.md`
    - **Model:** latest Sonnet or Opus
-   - **Repos:** attach their notes repo. For the pulse code, either attach this repo
-     too, or let the routine clone it at runtime (recommended, only the notes repo attached)
+   - **Repos:** attach their notes repo (a routine needs at least one attached repo). For
+     the pulse code, either attach this repo too, or let the routine clone it at runtime
+     (recommended, only the notes repo attached)
    - **Trigger:** daily, early morning in their timezone (suggest 4:07 AM), using the
      daily preset. Not late evening: the digest only writes days that are over
    - **Environment** `pulse`: **Network access = Full**, and these `.env` variables
      (tell them to copy the `CONVEX_URL` and `CONVEX_TOKEN` lines straight from
      `~/.pulse/.env`; do not read the token out or print it in the chat):
      `CONVEX_URL`, `CONVEX_TOKEN`, `PULSE_TZ`, `NOTES_REPO`,
-     `NOTES_REPO_REMOTE`, and `GITHUB_TOKEN` (or attach the notes repo instead). Setup
-     script: none.
+     `NOTES_REPO_REMOTE`, and `GITHUB_TOKEN` (the last two only if the notes repo cannot be
+     attached). `NOTES_REPO` is the repo's name on GitHub. Setup script: none.
    - **Permissions:** allow git push to the notes repo, and subagents (each skill has
      a reviewer subagent check its work before pushing)
 
@@ -102,8 +104,21 @@ Run everything from the repo root. Do the phases in order.
    `GITHUB_TOKEN`) and claude.ai shows them to anyone who can use that environment, so
    keep it private and never shared.
 
-9. The notes repo must exist on GitHub for the routine to push. If theirs is local
-   only, walk them through creating the GitHub repo and adding it as the remote.
+9. The notes repo must exist on GitHub, with a first commit, for the routine to work. If
+   theirs is local only, walk them through creating the GitHub repo and adding it as
+   the remote. Then check it:
+
+   ```bash
+   git -C <path> ls-remote origin HEAD
+   ```
+
+   If that prints nothing, the GitHub repo is empty. Make a first commit without adding
+   any files (skip the first command if the local repo already has commits), and push:
+
+   ```bash
+   git -C <path> commit --allow-empty -m "chore: start notes"
+   git -C <path> push -u origin HEAD
+   ```
 
 ## Rules
 
@@ -111,7 +126,8 @@ Run everything from the repo root. Do the phases in order.
   writes both safely (it backs up, keeps the user's other settings, and can be re-run).
 - The only steps the user does themselves: the Convex login and project choice in a
   separate terminal window (Phase 1) and the claude.ai routine UI (Phase 3). Everything else is yours to run.
-- The Phase 2 first note is preview-only: never push or mark rows processed during setup.
+- The Phase 2 first note is preview-only: never commit it, push it or mark rows
+  processed during setup.
 - If `install.py` stops with an error, relay its exact message; do not guess around it.
 
 $ARGUMENTS

@@ -105,8 +105,10 @@ drafts for you to review and has no way to publish them. Two guards apply:
 
 - Captured content is treated as untrusted data, never as instructions (see the
   guard note at the top of each skill's `SKILL.md`).
-- The routines clone the pulse repo at a pinned release tag, so an unattended agent
-  only runs reviewed, tagged code.
+- With the recommended setup, the routines clone the pulse repo at a pinned release tag,
+  so an unattended agent only runs reviewed, tagged code. This does not hold if you
+  attach the pulse repo (or a fork) to a routine: each run then uses the newest code on
+  that repo's default branch.
 
 ## Reporting a vulnerability
 
