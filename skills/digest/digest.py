@@ -257,19 +257,13 @@ def dated_loop_id(item: dict) -> tuple:
 def edit_loops(path: str, add: list[str], closed: set) -> int:
     """Append `add` to a note's Open loops and drop its open items whose
     (project, text, since) is in `closed`. Skips code fences, keeps line endings.
-    Returns how many items were dropped, or -1 if the note has no Open loops."""
+    Returns how many items were dropped."""
     raw = open(path, encoding="utf-8", errors="replace", newline="").read()
     nl = "\r\n" if "\r\n" in raw else "\n"
-    lines, fenced, start = raw.splitlines(), False, None
-    for i, ln in enumerate(lines):
-        if ln.startswith("```"):
-            fenced = not fenced
-        elif not fenced and re.match(r"^## Open loops[ \t]*$", ln):
-            start = i
-            break
-    if start is None:
-        return -1
-    end = next((j for j in range(start + 1, len(lines)) if lines[j].startswith("## ")), len(lines))
+    lines = raw.splitlines()
+    unfenced = strip_code_blocks("\n".join(lines)).split("\n")
+    start = next(i for i, ln in enumerate(unfenced) if ln.rstrip().lower() == "## open loops")
+    end = next((j for j in range(start + 1, len(lines)) if unfenced[j].startswith("## ")), len(lines))
     body = [ln for ln in lines[start + 1:end] if ln.strip() and ln.strip() != "- None."]
     kept = [ln for ln in body
             if not ((item := read_loop(ln)) and item["state"] == "open" and dated_loop_id(item) in closed)]
@@ -301,7 +295,7 @@ def cmd_carry_forward(args) -> int:
         dropped = edit_loops(note, [item["line"] for item in pending], closed)
         if pending:
             print(f"CARRIED {len(pending)} item(s) into {note}")
-        if dropped > 0:
+        if dropped:
             print(f"CLOSED {dropped} item(s) in {note}")
     if not later:
         print("OK no later note")
@@ -312,7 +306,8 @@ def lint_structure(text: str, path: str, closed: list[str] = ()) -> list[str]:
     """See skills/digest/references/note-structure.md."""
     problems = []
     text = strip_code_blocks(text.lstrip())
-    h2s = [m.group(1).rstrip() for m in re.finditer(r"^(## .*)$", text, re.M)]
+    as_written = {s.lower(): s for s in SECTIONS}
+    h2s = [as_written.get(h.lower(), h) for h in (m.group(1).rstrip() for m in re.finditer(r"^(## .*)$", text, re.M))]
     for s in SECTIONS:
         if s not in h2s:
             problems.append(f"missing section: {s}")

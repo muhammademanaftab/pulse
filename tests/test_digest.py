@@ -572,6 +572,27 @@ def test_labels_are_cleaned_and_a_bad_date_is_a_clean_error():
     assert "--date must be" in json.loads(err.getvalue())["error"]
 
 
+def test_section_headings_typed_with_other_capitals_still_count():
+    by_hand = PREV.replace("## Open loops", "## Open Loops").replace("## Work log", "## Work Log")
+    root = vault_with({"2026-06-01": by_hand})
+    _, out = run_open_loops(note_path(root, "2026-06-02"))
+    assert [c["text"] for c in out["carry"]] == ["Add the preview button to mobile.", "Write the release notes."], out
+    assert_fails(GOOD, "open loop from 2026-06-01.md is missing", root=root)
+    assert lint(by_hand, date="2026-06-01") == [], lint(by_hand, date="2026-06-01")
+    root = vault_with({"2026-06-01": PREV, "2026-06-02": with_loops().replace("## Open loops", "## Open Loops")})
+    assert "CARRIED 2 item(s)" in carry_forward(note_path(root, "2026-06-01"))
+    assert list(loop_states(root, "2026-06-02").values()) == ["open", "open"]
+
+
+def test_carry_forward_writes_past_an_inline_fence():
+    for fence in ("```make x```", "```\n## Open loops\n```", "```make x``` and ```make y```"):
+        note = with_loops().replace("- Refs: PR #41", f"- Refs: PR #41\n{fence}")
+        root = vault_with({"2026-06-01": PREV, "2026-06-02": note})
+        assert "CARRIED 2 item(s)" in carry_forward(note_path(root, "2026-06-01"))
+        assert list(loop_states(root, "2026-06-02").values()) == ["open", "open"], fence
+        assert fence in dg.read_note(note_path(root, "2026-06-02"))
+
+
 def test_carry_forward_skips_legacy_notes_and_fenced_headings():
     legacy = "---\nx: 1\n---\n\n# Old\n\n## Summary\n\nS.\n\n## Work log\n\n## Next\n\n- Ship\n"
     fenced = GOOD.replace("- Refs: PR #41, `home.tsx`", "- Refs: PR #41\n```\n## Open loops\n```")

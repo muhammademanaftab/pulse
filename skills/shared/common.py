@@ -258,7 +258,7 @@ def read_note(path: str) -> str:
 
 
 def h2_body(text: str, heading: str) -> str | None:
-    m = re.search(rf"^{re.escape(heading)}[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    m = re.search(rf"^{re.escape(heading)}[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S | re.I)
     return m.group(1) if m else None
 
 

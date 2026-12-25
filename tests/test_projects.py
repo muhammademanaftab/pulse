@@ -135,6 +135,24 @@ def test_hand_written_note_is_left_alone_but_still_linked():
     assert "### [[Web App]]" in open(daily(root, "2026-06-02"), encoding="utf-8").read()
 
 
+def test_headings_after_an_inline_fence_are_relinked():
+    root = vault()
+    rewrite(daily(root, "2026-06-02"), lambda t: t.replace("## Work log", "```make x```\n\n## Work log"))
+    sync(root)
+    assert "### [[Web App]]" in open(daily(root, "2026-06-02"), encoding="utf-8").read()
+
+
+def test_relinking_keeps_mixed_line_endings():
+    root = vault()
+    text = open(daily(root, "2026-06-02"), encoding="utf-8").read()
+    mixed = text.replace("\n", "\r\n").replace("## Summary\r\n", "## Summary\n")
+    with open(daily(root, "2026-06-02"), "w", encoding="utf-8", newline="") as f:
+        f.write(mixed)
+    sync(root)
+    with open(daily(root, "2026-06-02"), encoding="utf-8", newline="") as f:
+        assert f.read() == mixed.replace("**Web App**", "[[Web App]]").replace('"Web App"', '"[[Web App]]"')
+
+
 def test_misc_and_unsafe_labels_get_no_page():
     root = vault()
     for date in ("2026-06-02", "2026-06-03"):

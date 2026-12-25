@@ -100,15 +100,12 @@ def relink(path: str, names: dict[str, str]) -> bool:
     project pages in `names` (lowercased label -> page name), bold or already
     linked. Keeps line endings; skips fenced code."""
     raw = open(path, encoding="utf-8", errors="replace", newline="").read()
-    nl = "\r\n" if "\r\n" in raw else "\n"
-    lines, fenced, dashes, changed = raw.split(nl), False, 0, False
-    for i, ln in enumerate(lines):
-        new = ln
-        if ln.startswith("```"):
-            fenced = not fenced
-        elif fenced:
+    lines, dashes, changed = raw.split("\n"), 0, False
+    for i, unfenced in enumerate(strip_code_blocks(raw).split("\n")):
+        ln = new = lines[i].rstrip("\r")
+        if lines[i] != unfenced:
             continue
-        elif ln.strip() == "---" and dashes < 2:
+        if ln.strip() == "---" and dashes < 2:
             dashes += 1
         elif dashes == 1 and (m := re.match(r'^(\s*-\s*)"(?:\[\[)?([^"\[\]]+)(?:\]\])?"\s*$', ln)):
             if (name := names.get(fold_name(m.group(2).strip()))):
@@ -117,10 +114,10 @@ def relink(path: str, names: dict[str, str]) -> bool:
             if (name := names.get(fold_name((m.group(1) or m.group(2)).strip()))):
                 new = f"### [[{name}]]"
         if new != ln:
-            lines[i], changed = new, True
+            lines[i], changed = new + "\r" * lines[i].endswith("\r"), True
     if changed:
         with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(nl.join(lines))
+            f.write("\n".join(lines))
     return changed
 
 
