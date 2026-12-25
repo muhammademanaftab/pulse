@@ -256,11 +256,36 @@ def read_loop(line: str) -> dict | None:
         return None
     tag = LOOP_TAG_RE.search(line)
     closed = CLOSED_AS_RE.search(tag.group("progress")) if tag else None
-    return {"text": loop_text(line),
+    return {"line": line, "text": loop_text(line),
             "project": tag.group("project").strip() if tag else None,
             "since": short_day(tag.group("since")) if tag else None,
             "tag": tag.group(0).strip()[1:-1] if tag else None,
             "state": "open" if task.group(1) == " " else closed.group(1) if closed else "done"}
+
+
+def loop_id(item: dict) -> tuple[str, str]:
+    return (item["project"] or "").lower(), item["text"]
+
+
+def loop_items(body: str) -> list[dict]:
+    items = [item for line in body.splitlines() if (item := read_loop(line))]
+    return list({loop_id(item): item for item in items}.values())
+
+
+def same_loop_renamed(a: dict, b: dict) -> bool:
+    return a["text"] == b["text"] and (None in (a["since"], b["since"]) or a["since"] == b["since"])
+
+
+def pair_loops(items: list[dict], others: list[dict]) -> list[dict | None]:
+    pairs: list[dict | None] = [None] * len(items)
+    left = list(others)
+    for same in (lambda a, b: loop_id(a) == loop_id(b), same_loop_renamed):
+        for i, item in enumerate(items):
+            matches = [] if pairs[i] else [o for o in left if same(item, o)]
+            if matches:
+                pairs[i] = min(matches, key=lambda o: o["state"] != item["state"])
+                left.remove(pairs[i])
+    return pairs
 
 
 def parse_note(text: str):

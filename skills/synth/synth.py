@@ -25,8 +25,8 @@ from datetime import timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    BANNED_RE, DASH_RE, cfg_get, get_tz, h2_body, link_into_hubs, load_config, notes_repo_dir,
-    parse_note, read_loop, read_note, render_label, resolve_week_end, strip_code_blocks, strip_code, utf8_stdio)
+    BANNED_RE, DASH_RE, cfg_get, get_tz, h2_body, link_into_hubs, load_config, loop_items, notes_repo_dir,
+    pair_loops, parse_note, read_note, render_label, resolve_week_end, strip_code_blocks, strip_code, utf8_stdio)
 
 WEEKLY_SECTIONS = ["## What you worked on", "## What I skipped (and why)",
                    "## One number to remember", "## Sources"]
@@ -91,7 +91,7 @@ def cmd_buckets(args) -> int:
     buckets: dict[str, dict] = {}
     daily_summaries = []
     scanned = 0
-    loop_state: dict[str, str] = {}
+    loops: list[dict] = []
     missing = [rel for rel in week.get("notes", [])
                if not os.path.isfile(os.path.join(repo, rel) if repo else rel)]
     if missing:
@@ -104,9 +104,9 @@ def cmd_buckets(args) -> int:
         note_date = os.path.splitext(os.path.basename(rel))[0]
         text = strip_code_blocks(read_note(full))
         summary, blocks = parse_note(text)
-        for ln in (h2_body(text, "## Open loops") or "").splitlines():
-            if (item := read_loop(ln)):
-                loop_state[item["text"]] = ln
+        today = loop_items(h2_body(text, "## Open loops") or "")
+        latest = pair_loops(loops, today)
+        loops = [new or old for old, new in zip(loops, latest)] + [i for i in today if i not in latest]
         if summary:
             daily_summaries.append({"date": note_date, "summary": summary})
         for blk in blocks:
@@ -124,7 +124,7 @@ def cmd_buckets(args) -> int:
         "notes_scanned": scanned,
         "daily_summaries": daily_summaries,
         "buckets": buckets,
-        "open_loops": list(loop_state.values()),
+        "open_loops": [item["line"] for item in loops],
     }
     print(json.dumps(out, ensure_ascii=False))
     return 0

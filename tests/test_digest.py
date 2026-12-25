@@ -343,6 +343,10 @@ def carry_forward(path: str) -> str:
     return out.getvalue()
 
 
+def loop_states(root: str, date: str) -> dict[str, str]:
+    return {i["text"]: i["state"] for i in dg.loop_items(dg.loops_of(note_path(root, date)))}
+
+
 def test_carry_forward_after_backfill():
     later = GOOD.replace("- Open: Add the preview button to mobile.\n", "").replace(
         "- [ ] Add the preview button to mobile. (Web App, since Jun 2)", "- None.")
@@ -351,10 +355,10 @@ def test_carry_forward_after_backfill():
                        "2026-06-04": later.replace("- None.", closed),
                        "2026-06-05": later.replace("\n", "\r\n")})
     assert "CARRIED" in carry_forward(note_path(root, "2026-06-01"))
-    items = lambda d: dg.loop_items(dg.loops_of(note_path(root, d)))
-    assert items("2026-06-03") == {"Add the preview button to mobile.": " ", "Write the release notes.": " "}
-    assert items("2026-06-04") == {"Write the release notes.": "x", "Add the preview button to mobile.": " "}
-    assert items("2026-06-05") == {"Add the preview button to mobile.": " "}
+    items = lambda d: loop_states(root, d)
+    assert items("2026-06-03") == {"Add the preview button to mobile.": "open", "Write the release notes.": "open"}
+    assert items("2026-06-04") == {"Write the release notes.": "done", "Add the preview button to mobile.": "open"}
+    assert items("2026-06-05") == {"Add the preview button to mobile.": "open"}
     with open(note_path(root, "2026-06-05"), encoding="utf-8", newline="") as f:
         raw = f.read()
     assert raw.count("\n") == raw.count("\r\n") > 0
@@ -374,13 +378,89 @@ def test_backfill_that_closes_an_item_closes_it_in_later_notes():
     root = vault_with({"2026-06-03": backfill, "2026-06-04": later, "2026-06-05": extra})
     out = carry_forward(note_path(root, "2026-06-03"))
     assert out.count("CLOSED 1 item(s)") == 2, out
-    items = lambda d: dg.loop_items(dg.loops_of(note_path(root, d)))
+    items = lambda d: loop_states(root, d)
     assert items("2026-06-04") == {} and "- None." in dg.loops_of(note_path(root, "2026-06-04"))
-    assert items("2026-06-05") == {"Call Sam.": " "}
+    assert items("2026-06-05") == {"Call Sam.": "open"}
     for d in ("2026-06-04", "2026-06-05"):
         problems = lint(dg.read_note(note_path(root, d)), root=root, date=d)
         assert problems == [], (d, problems)
     assert "CLOSED" not in carry_forward(note_path(root, "2026-06-03"))
+
+
+def with_loops(*loops: str, opened: dict[str, str] = {}) -> str:
+    text = GOOD.replace("- Open: Add the preview button to mobile.\n", "")
+    if "Web App" in opened:
+        text = text.replace("- Refs: PR #41", f"- Open: {opened['Web App']}\n- Refs: PR #41")
+    if "Notifications" in opened:
+        text = text.replace("(PR #42).\n", f"(PR #42).\n- Open: {opened['Notifications']}\n")
+    return text.split("## Open loops")[0] + "## Open loops\n\n" + "\n".join(loops or ["- None."]) + "\n"
+
+
+APP = "Update the README. (Web App, since Jun 1"
+ALERTS = "Update the README. (Notifications, since Jun 1"
+
+
+def test_same_text_in_two_projects_is_two_open_loops():
+    root = vault_with({"2026-06-01": with_loops(f"- [ ] {APP})", f"- [ ] {ALERTS})")})
+    both = with_loops(f"- [x] {APP}, done Jun 2)", f"- [ ] {ALERTS})")
+    assert lint(both, root=root) == [], lint(both, root=root)
+    assert_fails(with_loops(f"- [x] {APP}, done Jun 2)"), "is missing", root=root)
+    assert_fails(with_loops(f"- [ ] {APP})"), "(Notifications)", root=root)
+    assert_fails(with_loops("- [ ] Update the README. (Web App, since Jun 2)"), "is missing",
+                 root=vault_with({"2026-06-01": with_loops(f"- [ ] {ALERTS})")}))
+
+
+def test_closed_item_may_be_open_in_another_project():
+    path = note_path(vault_with({}), "2026-06-02")
+    closed = [f"- [x] {APP}, done Jun 2)"]
+    good = with_loops(f"- [ ] {ALERTS})", closed[0])
+    assert dg.lint_structure(good, path, closed) == [], dg.lint_structure(good, path, closed)
+    bad = with_loops(f"- [ ] {APP})", f"- [x] {ALERTS}, done Jun 2)")
+    assert any("must stay closed" in p for p in dg.lint_structure(bad, path, closed))
+    twice = [closed[0], "- [x] Update the README. (Web App, since Jun 2, done Jun 2)"]
+    assert dg.lint_structure(with_loops(*twice), path, twice) == []
+
+
+def test_new_open_bullet_may_repeat_the_text_of_another_projects_item():
+    root = vault_with({"2026-06-01": with_loops(f"- [ ] {ALERTS})")})
+    opened = {"Web App": "Update the README."}
+    good = with_loops(f"- [ ] {ALERTS})", "- [ ] Update the README. (Web App, since Jun 2)", opened=opened)
+    assert lint(good, root=root) == [], lint(good, root=root)
+    assert_fails(with_loops(f"- [ ] {ALERTS})", opened=opened), "is not an open `- [ ]` item", root=root)
+    assert_fails(with_loops(f"- [ ] {ALERTS})", opened={"Notifications": "Update the README."}),
+                 "carried items stay in ## Open loops only", root=root)
+    assert_fails(with_loops("- [ ] Update the README. (Web App, since Jun 2)",
+                            opened={**opened, "Notifications": "Update the README."}), "'Notifications'")
+
+
+def test_untagged_and_renamed_items_in_older_notes_still_match():
+    untagged = vault_with({"2026-06-01": with_loops("- [ ] Update the README.")})
+    assert lint(with_loops(f"- [ ] {APP})"), root=untagged) == []
+    renamed = vault_with({"2026-06-01": with_loops("- [ ] Update the README. (web-app, since Jun 1)")})
+    for loop in (f"- [ ] {APP})", "- [x] Update the README. (WEB-APP, since Jun 1, done Jun 2)"):
+        assert lint(with_loops(loop), root=renamed) == [], loop
+    closed = ["- [x] Update the README."]
+    note = with_loops(f"- [ ] {ALERTS})", f"- [x] {APP}, done Jun 2)")
+    assert dg.lint_structure(note, note_path(vault_with({}), "2026-06-02"), closed) == []
+
+
+def test_backfill_changes_only_its_own_projects_item_in_later_notes():
+    root = vault_with({"2026-06-02": with_loops(f"- [x] {APP}, done Jun 2)", f"- [ ] {ALERTS})"),
+                       "2026-06-03": with_loops(f"- [ ] {APP})", f"- [ ] {ALERTS})"),
+                       "2026-06-04": with_loops(f"- [ ] {APP})"),
+                       "2026-06-05": with_loops("- [x] Update the README.")})
+    out = carry_forward(note_path(root, "2026-06-02"))
+    projects = lambda d: [(i["project"], i["state"]) for i in dg.loop_items(dg.loops_of(note_path(root, d)))]
+    assert projects("2026-06-03") == [("Notifications", "open")], out
+    assert projects("2026-06-04") == [], out
+    assert projects("2026-06-05") == [(None, "done")], out
+    reopened = with_loops(f"- [x] {APP}, done Jun 2)", "- [ ] Update the README. (Web App, since Jun 2)")
+    root = vault_with({"2026-06-02": reopened, "2026-06-03": with_loops(f"- [ ] {APP})")})
+    assert "CLOSED 1 item(s)" in carry_forward(note_path(root, "2026-06-02"))
+    root = vault_with({"2026-06-02": with_loops(f"- [ ] {APP})", f"- [ ] {ALERTS})"),
+                       "2026-06-03": with_loops(f"- [ ] {APP})")})
+    carry_forward(note_path(root, "2026-06-02"))
+    assert projects("2026-06-03") == [("Web App", "open"), ("Notifications", "open")]
 
 
 def test_an_item_reopened_later_is_not_closed_by_a_backfill():

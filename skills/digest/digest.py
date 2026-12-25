@@ -31,8 +31,8 @@ from urllib.request import Request, urlopen
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
     BANNED_RE, DASH_RE, DATE_FILE_RE, DAY, LOOP_TAG_RE, TASK_RE, UNSAFE_LABEL_RE, cfg_get, get_tz, h2_body,
-    link_into_hubs, list_dated_notes, load_config, loop_text, notes_repo_dir, pulse_home,
-    read_loop, read_note, short_day,
+    link_into_hubs, list_dated_notes, load_config, loop_id, loop_items, loop_text, notes_repo_dir,
+    pair_loops, pulse_home, read_loop, read_note, short_day,
     render_label, strip_code, strip_code_blocks, utf8_stdio,
     load_labels, path_label, rx_search, strip_comment,
     load_convex_env, convex_creds, canonical_project, is_noise_folder, clean_label,
@@ -182,13 +182,8 @@ def cmd_month_links(args) -> int:
     return link_into_hubs(args, "daily")
 
 
-def loop_items(body: str) -> dict[str, str]:
-    return {loop_text(ln): TASK_RE.match(ln).group(1).lower()
-            for ln in body.splitlines() if TASK_RE.match(ln)}
-
-
-def open_items(body: str) -> set[str]:
-    return {t for t, state in loop_items(body).items() if state == " "}
+def open_items(body: str) -> list[dict]:
+    return [item for item in loop_items(body) if item["state"] == "open"]
 
 
 def note_date(path: str) -> str | None:
@@ -255,14 +250,13 @@ def cmd_open_loops(args) -> int:
     return 0
 
 
-def loop_key(line: str) -> tuple[str, str | None]:
-    item = read_loop(line)
-    return item["text"], item["since"]
+def dated_loop_id(item: dict) -> tuple:
+    return (*loop_id(item), item["since"])
 
 
 def edit_loops(path: str, add: list[str], closed: set) -> int:
     """Append `add` to a note's Open loops and drop its open items whose
-    (text, since) is in `closed`. Skips code fences, keeps line endings.
+    (project, text, since) is in `closed`. Skips code fences, keeps line endings.
     Returns how many items were dropped, or -1 if the note has no Open loops."""
     raw = open(path, encoding="utf-8", errors="replace", newline="").read()
     nl = "\r\n" if "\r\n" in raw else "\n"
@@ -278,7 +272,7 @@ def edit_loops(path: str, add: list[str], closed: set) -> int:
     end = next((j for j in range(start + 1, len(lines)) if lines[j].startswith("## ")), len(lines))
     body = [ln for ln in lines[start + 1:end] if ln.strip() and ln.strip() != "- None."]
     kept = [ln for ln in body
-            if not ((t := TASK_RE.match(ln)) and t.group(1) == " " and loop_key(ln) in closed)]
+            if not ((item := read_loop(ln)) and item["state"] == "open" and dated_loop_id(item) in closed)]
     if not add and len(kept) == len(body):
         return 0
     lines[start + 1:end] = [""] + (kept + add or ["- None."]) + ([""] if end < len(lines) else [])
@@ -293,16 +287,18 @@ def cmd_carry_forward(args) -> int:
         print(f"ERROR: --note must be an existing dated note, got {args.note!r}", file=sys.stderr)
         return 1
     later = [n for n in dated_notes(args.note) if note_date(n) > date]
-    tasks = [ln for ln in loops_of(args.note).splitlines() if TASK_RE.match(ln)]
-    pending = [ln for ln in tasks if TASK_RE.match(ln).group(1) == " "]
-    closed = {loop_key(ln) for ln in tasks if TASK_RE.match(ln).group(1) != " "}
+    loops = loops_of(args.note)
+    items = loop_items(loops)
+    pending = [item for item in items if item["state"] == "open"]
+    closed = {dated_loop_id(item) for ln in loops.splitlines()
+              if (item := read_loop(ln)) and item["state"] != "open"}
     for note in later:
         if h2_body(strip_code_blocks(read_note(note)), "## Open loops") is None:
             print(f"OK {os.path.basename(note)} predates Open loops, skipped")
             continue
-        present = loop_items(loops_of(note))
-        pending = [ln for ln in pending if loop_text(ln) not in present]
-        dropped = edit_loops(note, pending, closed)
+        matches = pair_loops(items, loop_items(loops_of(note)))
+        pending = [item for item, match in zip(items, matches) if item in pending and not match]
+        dropped = edit_loops(note, [item["line"] for item in pending], closed)
         if pending:
             print(f"CARRIED {len(pending)} item(s) into {note}")
         if dropped > 0:
@@ -337,9 +333,9 @@ def lint_structure(text: str, path: str, closed: list[str] = ()) -> list[str]:
     work = h2_body(text, "## Work log") or ""
     loops = h2_body(text, "## Open loops") or ""
     present = loop_items(loops)
-    open_loops = open_items(loops)
     prev = previous_note(path)
-    carried = open_items(loops_of(prev)) if prev else set()
+    carried = open_items(loops_of(prev)) if prev else []
+    kept = pair_loops(carried, present)
 
     blocks: list[tuple[str, str, list[str]]] = []
     for line in work.splitlines():
@@ -359,6 +355,7 @@ def lint_structure(text: str, path: str, closed: list[str] = ()) -> list[str]:
     if fm_block and fm_projects != [b[1] for b in blocks]:
         problems.append(f"frontmatter `projects:` must list each block once, in order, as written "
                         f"in its heading: expected {[b[1] for b in blocks]}, got {fm_projects}")
+    opened: list[dict] = []
     for label, _, lines in blocks:
         where = f"block {label!r}"
         if not lines or not lines[0].startswith("- Outcome: "):
@@ -379,12 +376,20 @@ def lint_structure(text: str, path: str, closed: list[str] = ()) -> list[str]:
             if TASK_RE.match(ln):
                 problems.append(f"{where}: use `- Open: ...` in the Work log; checkboxes live "
                                 f"only in ## Open loops: {ln[:70]!r}")
-            if ln.startswith("- Open:") and ln[len("- Open:"):].strip() in carried:
-                problems.append(f"{where}: carried items stay in ## Open loops only, not as "
-                                f"`- Open:`: {ln[:70]!r}")
-            elif ln.startswith("- Open:") and ln[len("- Open:"):].strip() not in open_loops:
-                problems.append(f"{where}: `- Open:` item is not an open `- [ ]` item in "
-                                f"## Open loops (same text): {ln[:70]!r}")
+            if ln.startswith("- Open:"):
+                opened.append({"line": ln, "text": ln[len("- Open:"):].strip(), "project": label,
+                               "since": None, "state": "open"})
+
+    repeated = [item for item in opened if loop_id(item) in map(loop_id, carried)]
+    for item in repeated:
+        problems.append(f"block {item['project']!r}: carried items stay in ## Open loops only, not as "
+                        f"`- Open:`: {item['line'][:70]!r}")
+    opened = list({loop_id(item): item for item in opened if item not in repeated}.values())
+    new_loops = [item for item in present if item["state"] == "open" and item not in kept]
+    for item, match in zip(opened, pair_loops(opened, new_loops)):
+        if not match:
+            problems.append(f"block {item['project']!r}: `- Open:` item is not an open `- [ ]` item in "
+                            f"## Open loops (same text and project): {item['line'][:70]!r}")
 
     items = [ln for ln in loops.splitlines() if ln.strip()]
     if not items:
@@ -402,12 +407,15 @@ def lint_structure(text: str, path: str, closed: list[str] = ()) -> list[str]:
             problems.append(f"## Open loops closed item needs `done Mon D` or `dropped Mon D: reason` "
                             f"in its tag: {ln[:70]!r}")
 
-    for item in sorted(carried - present.keys()):
-        problems.append(f"open loop from {os.path.basename(prev)} is missing; carry it with "
-                        f"its exact text (open, done, or dropped): {item[:70]!r}")
-    for ln in closed:
-        if present.get(loop_text(ln)) != "x":
-            problems.append(f"item already closed in this note must stay closed: {ln[:70]!r}")
+    for item, match in zip(carried, kept):
+        if not match:
+            problems.append(f"open loop from {os.path.basename(prev)} is missing; carry it with "
+                            f"its exact text (open, done, or dropped): {item['text'][:70]!r} "
+                            f"({item['project'] or 'no project tag'})")
+    already_closed = loop_items("\n".join(closed))
+    for item, match in zip(already_closed, pair_loops(already_closed, present)):
+        if not match or match["state"] == "open":
+            problems.append(f"item already closed in this note must stay closed: {item['line'][:70]!r}")
     return problems
 
 

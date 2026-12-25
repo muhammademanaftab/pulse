@@ -78,6 +78,20 @@ def test_open_loops_keep_items_with_nested_parentheses_a_full_month_or_no_tag():
     assert loops_in("- [ ] Call Sam. (since Jun 8)") == ["- [ ] Call Sam. (since Jun 8)"]
 
 
+def test_open_loops_keep_the_same_text_in_two_projects_apart():
+    alerts, web = "- [ ] Update the README. (Alerts, since Jun 8)", "- [ ] Update the README. (Web, since Jun 8)"
+    done = "- [x] Update the README. (Web, since Jun 8, done Jun 9)"
+    assert loops_in(f"{alerts}\n{web}") == [alerts, web]
+    assert loops_in(f"{alerts}\n{web}", f"{alerts}\n{done}") == [alerts, done]
+    assert loops_in(f"{alerts}\n{web}", done) == [alerts, done]
+
+
+def test_open_loops_follow_an_item_that_got_its_tag_or_a_new_project_name_later():
+    done = "- [x] Call Sam. (Web App, since Jun 8, done Jun 9)"
+    assert loops_in("- [ ] Call Sam.", done) == [done]
+    assert loops_in("- [ ] Call Sam. (web-app, since Jun 8)", done) == [done]
+
+
 def test_buckets_ignores_fenced_code():
     fenced = GOOD.replace("- Added a preview button. Deployed.",
                           "- Added a preview button. Deployed.\n```\n### **Ghost**\n- ghost bullet\n"
