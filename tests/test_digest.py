@@ -531,6 +531,13 @@ def write_files(files: dict[str, str]) -> str:
     return root
 
 
+def link_errors(files: dict[str, str]) -> str:
+    args = type("A", (), {"vault": write_files(files), "subfolder": "Pulse"})
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+        assert dg.cmd_check_links(args) == (1 if err.getvalue() else 0)
+    return err.getvalue()
+
+
 def test_a_label_links_to_a_page_whose_name_differs_only_in_case():
     root = write_files({"Web App.md": "x", "Caf\u00e9.md": "x"})
     for label, want in (("web app", "[[Web App]]"), ("Web App", "[[Web App]]"), ("CAF\u00c9", "[[Caf\u00e9]]"),
@@ -538,6 +545,21 @@ def test_a_label_links_to_a_page_whose_name_differs_only_in_case():
         assert common.render_label(label, root) == want, (label, common.render_label(label, root))
     assert common.render_label("web app", os.path.join(root, "missing")) == "**web app**"
     assert common.render_label("web app", None) == "**web app**"
+
+
+def test_check_links_ignores_case_like_obsidian_does():
+    files = {"Pulse/Projects/Web App.md": "# Web App\n", "Pulse/Daily/a.md": "[[web app]] [[pulse/projects/WEB APP]]\n"}
+    assert link_errors(files) == ""
+    assert "DEAD LINK  [[web apps]]" in link_errors({**files, "Pulse/Daily/a.md": "[[web apps]] [[a]]\n"})
+
+
+def test_check_links_finds_images_and_other_attachments():
+    files = {"Pulse/Daily/a.md": "![[shot.png]] ![[Shot.PNG|300]] [[report.pdf#page=2]] [[files/report.pdf]]\n",
+             "attachments/shot.png": "x", "files/report.pdf": "x"}
+    assert link_errors(files) == ""
+    for missing in ("attachments/shot.png", "files/report.pdf"):
+        errors = link_errors({k: v for k, v in files.items() if k != missing})
+        assert f"DEAD LINK  [[{os.path.basename(missing)}]]" in errors, errors
 
 
 def test_labels_are_cleaned_and_a_bad_date_is_a_clean_error():

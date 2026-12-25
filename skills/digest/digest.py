@@ -30,7 +30,7 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    DATE_FILE_RE, DAY, LOOP_TAG_RE, TASK_RE, UNSAFE_LABEL_RE, cfg_get, get_tz, h2_body,
+    DATE_FILE_RE, DAY, LOOP_TAG_RE, TASK_RE, UNSAFE_LABEL_RE, cfg_get, fold_name, get_tz, h2_body,
     link_into_hubs, list_dated_notes, load_config, loop_id, loop_items, loop_text, notes_repo_dir,
     pair_loops, pulse_home, read_loop, read_note, short_day,
     render_label, strip_code, strip_code_blocks, style_problems, utf8_stdio,
@@ -485,23 +485,25 @@ def cmd_check_links(args) -> int:
     vault = os.path.abspath(os.path.expanduser(args.vault))
     scan_root = os.path.join(vault, args.subfolder) if args.subfolder else vault
     prefix = os.path.relpath(scan_root, vault).replace("\\", "/") + "/" if args.subfolder else ""
-    files, stem_to_rel = [], {}
+    files, every_file = [], []
     for dirpath, dirnames, filenames in os.walk(vault):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for fn in filenames:
-            if fn.endswith(".md"):
-                rel = os.path.relpath(os.path.join(dirpath, fn), vault).replace("\\", "/")
-                if rel.startswith(prefix):
-                    files.append(rel)
-                stem_to_rel.setdefault(os.path.splitext(fn)[0], rel)
+            rel = os.path.relpath(os.path.join(dirpath, fn), vault).replace("\\", "/")
+            every_file.append(rel)
+            if fn.endswith(".md") and rel.startswith(prefix):
+                files.append(rel)
+    index: dict[str, str] = {}
+    for spelling in (str, fold_name):
+        for name in (str, os.path.basename):
+            for rel in sorted(every_file):
+                index.setdefault(spelling(name(rel)), rel)
 
     def resolve(target: str):
         t = target.replace("\\", "").strip()
-        if os.path.isfile(os.path.join(vault, f"{t}.md")):
-            return f"{t}.md"
-        if os.path.isfile(os.path.join(vault, t)):
-            return t
-        return stem_to_rel.get(t)
+        names = (f"{t}.md", t)
+        return next((index[key] for key in (*names, *map(fold_name, names)) if key in index),
+                    next((name for name in names if os.path.isfile(os.path.join(vault, name))), None))
 
     outgoing, incoming, dead = {}, defaultdict(int), []
     for rel in files:
