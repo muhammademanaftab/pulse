@@ -30,10 +30,10 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    BANNED_RE, DASH_RE, DATE_FILE_RE, DAY, LOOP_TAG_RE, TASK_RE, UNSAFE_LABEL_RE, cfg_get, get_tz, h2_body,
+    DATE_FILE_RE, DAY, LOOP_TAG_RE, TASK_RE, UNSAFE_LABEL_RE, cfg_get, get_tz, h2_body,
     link_into_hubs, list_dated_notes, load_config, loop_id, loop_items, loop_text, notes_repo_dir,
     pair_loops, pulse_home, read_loop, read_note, short_day,
-    render_label, strip_code, strip_code_blocks, utf8_stdio,
+    render_label, strip_code, strip_code_blocks, style_problems, utf8_stdio,
     load_labels, path_label, rx_search, strip_comment,
     load_convex_env, convex_creds, canonical_project, is_noise_folder, clean_label,
     resolve_labels, is_install_probe, row_id, normalize, fetch_convex_range)
@@ -419,6 +419,23 @@ def lint_structure(text: str, path: str, closed: list[str] = ()) -> list[str]:
     return problems
 
 
+def without_project_labels(text: str) -> str:
+    text = strip_code_blocks(text)
+    end = fm.end() if (fm := re.match(r"\s*---\n.*?\n---\n", text, re.S)) else 0
+    text = re.sub(r"^projects:.*?(?=^\S)", lambda m: re.sub(r'"[^"\n]*"', "", m.group(0)),
+                  text[:end], flags=re.M | re.S) + text[end:]
+    section, lines = "", []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            section = line.strip().lower()
+        elif section == "## work log" and BLOCK_HEADING_RE.match(line):
+            line = ""
+        elif section == "## open loops" and (tag := LOOP_TAG_RE.search(line)):
+            line = line[:tag.start("project")] + line[tag.end("project"):]
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def cmd_lint(args) -> int:
     failed = False
     for note in args.notes:
@@ -434,12 +451,7 @@ def cmd_lint(args) -> int:
                 closed = (json.load(open(args.loops_json, encoding="utf-8"))["closed_in_existing"]
                           if args.loops_json else [])
                 problems += lint_structure(raw, note, closed)
-            for i, line in enumerate(strip_code_blocks(raw).splitlines(), 1):
-                body = strip_code(line)
-                if DASH_RE.search(body):
-                    problems.append(f"line {i}: em/en dash in body")
-                if (w := BANNED_RE.search(body)):
-                    problems.append(f"line {i}: AI-tell phrase {w.group(0)!r} (see humanizer.md)")
+            problems += style_problems(without_project_labels(raw))
         if problems:
             failed = True
             print(f"FAIL {note}", file=sys.stderr)

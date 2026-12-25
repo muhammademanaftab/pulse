@@ -209,6 +209,18 @@ def test_weekly_lint():
         assert needle in weekly_lint(WEEKLY.replace(*change)), needle
 
 
+def test_weekly_lint_skips_project_names_but_not_the_prose():
+    for name in ("delve", "Foo \u2013 Bar"):
+        for label in (f"**{name}**", f"[[{name}]]"):
+            note = WEEKLY.replace("**Web App**", label).replace(
+                "## Sources", f"## What I skipped (and why)\n\n- {label}: one quiet mention\n\n## Sources")
+            assert weekly_lint(note) == "", weekly_lint(note)
+    for old, new in (("shipped a faster home page", "a delve into the home page"),
+                     ("Fixed the alerts.", "- **delve** (2 days): alerts."),
+                     ("- **Web App** (2 days)", "- Web App and **delve** (2 days)")):
+        assert "AI-tell phrase 'delve'" in weekly_lint(WEEKLY.replace(old, new)), new
+
+
 def test_week_end_must_be_a_sunday():
     assert sy.resolve_week_end("2026-06-14", None).isoformat() == "2026-06-14"
     with contextlib.redirect_stderr(io.StringIO()) as err:

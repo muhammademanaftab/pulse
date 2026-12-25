@@ -19,6 +19,7 @@ MONTHS = ["January", "February", "March", "April", "May", "June", "July",
 DASH_RE = re.compile(r"[—–]")
 FENCE_RE = re.compile(r"```.*?```", re.S)
 CODE_RE = re.compile(r"`[^`\n]*`")
+WIKILINK_RE = re.compile(r"\[\[[^\]|\n]*(?:\|([^\]\n]*))?\]\]")
 MONTH_DIR_RE = re.compile(r"^\d{4}-\d{2}$")
 UNSAFE_LABEL_RE = re.compile(r'[\\/:*?"<>|#^\[\]]')
 DATE_FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.md$")
@@ -47,6 +48,17 @@ def strip_code(text: str) -> str:
 def strip_code_blocks(text: str) -> str:
     """Blank out fenced code but keep the line count."""
     return FENCE_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+
+
+def style_problems(text: str) -> list[str]:
+    problems = []
+    for number, line in enumerate(strip_code_blocks(text).splitlines(), 1):
+        prose = WIKILINK_RE.sub(lambda link: link.group(1) or "", strip_code(line))
+        if DASH_RE.search(prose):
+            problems.append(f"line {number}: em/en dash")
+        if (word := BANNED_RE.search(prose)):
+            problems.append(f"line {number}: AI-tell phrase {word.group(0)!r} (see humanizer.md)")
+    return problems
 
 
 def utf8_stdio() -> None:

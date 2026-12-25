@@ -16,8 +16,8 @@ from datetime import date
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (
-    BANNED_RE, DASH_RE, cfg_get, list_dated_notes, load_config, notes_repo_dir,
-    parse_note, read_note, render_label, strip_code_blocks, utf8_stdio)
+    cfg_get, list_dated_notes, load_config, notes_repo_dir,
+    parse_note, read_note, render_label, strip_code_blocks, style_problems, utf8_stdio)
 
 CATEGORIES = ["### Outcomes", "### Decisions and reasons", "### Hard bugs fixed"]
 EMPTY = "No supported accomplishments recorded for this period."
@@ -79,8 +79,6 @@ def lint_document(raw: str, evidence: dict) -> list[str]:
     for number, line in enumerate(lines[1:], 2):
         if not line.strip():
             continue
-        if DASH_RE.search(line) or BANNED_RE.search(line):
-            problems.append(f"line {number}: use plain language without em/en dashes")
         if line.startswith("## "):
             if category and claims == 0:
                 problems.append(f"{category} is empty")
@@ -120,7 +118,7 @@ def lint_document(raw: str, evidence: dict) -> list[str]:
         problems.append("project section has no claims")
     if not seen_projects:
         problems.append("include a project section, or the empty-period statement")
-    return problems
+    return problems + style_problems("\n".join("" if line in projects else line for line in lines))
 
 
 def cmd_collect(args) -> int:

@@ -230,6 +230,40 @@ def test_banned_phrase_and_dash_fail_full_lint():
     assert "non-trivial" in err.getvalue() and "em/en dash" in err.getvalue(), err.getvalue()
 
 
+def lint_errors(text: str, **kw) -> str:
+    path = note_path(vault_with({"2026-06-02": text}), "2026-06-02")
+    args = type("A", (), {"notes": [path], "allow_legacy": kw.get("allow_legacy", False), "loops_json": None})
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+        assert dg.cmd_lint(args) == (1 if err.getvalue() else 0)
+    return err.getvalue()
+
+
+def test_project_names_may_hold_a_dash_or_a_banned_word():
+    for name in ("delve", "Foo \u2013 Bar", "Leveraging (v2)"):
+        note = GOOD.replace("Web App", name).replace("Notifications", f"{name} 2").replace(
+            "- Refs: PR #41", f"- See [[{name}]] and [[{name}|the page]].\n- Refs: PR #41")
+        assert lint_errors(note) == "", lint_errors(note)
+        inline = re.sub(r'projects:\n  - ("[^"]*")\n  - ("[^"]*")', r"projects: [\1, \2]", note)
+        assert "projects: [" in inline and lint_errors(inline) == "", lint_errors(inline)
+
+
+def test_project_names_do_not_let_banned_words_into_the_prose():
+    note = GOOD.replace("Web App", "delve")
+    for old, new, line in (
+        ("Made the home page", "We delve into the home page", 14),
+        ("Made the home page", 'Projects: "delve"', 14),
+        ("- Added a preview button.", "- Added a delve button.", 21),
+        ("- Added a preview button.", "- **delve** (2 days): a button.", 21),
+        ("[[delve]]\n\n- Outcome: The home page", "[[delve]]\n\n- Outcome: The delve page", 20),
+        ("- [ ] Add the preview button to mobile. (delve, since Jun 2)",
+         "- [ ] Add the preview button to mobile. (delve, since Jun 2; delve again)", 33),
+        ("tags: [pulse, daily]", "tags: [pulse, delve]", 3),
+        ("PR #41", "[[Web App|delve deeper]]", 24)):
+        errors = lint_errors(note.replace(old, new))
+        assert f"line {line}: AI-tell phrase 'delve'" in errors, (new, errors)
+    assert "line 14: em/en dash" in lint_errors(GOOD.replace("Made the", "Made \u2013 the"))
+
+
 def test_allow_legacy_skips_structure_only_for_old_notes():
     legacy = "---\nx: 1\n---\n\n# Old\n\n## Summary\n\nS.\n\n## Work log\n\n## Next\n\n- Ship\n"
     root = vault_with({"2026-05-01": legacy, "2026-05-02": legacy.replace("Ship", "Ship \u2014 now")})
@@ -242,7 +276,7 @@ def test_allow_legacy_skips_structure_only_for_old_notes():
 
 
 def test_banned_phrase_inside_code_is_fine():
-    assert not dg.BANNED_RE.search(dg.strip_code("Renamed `non-trivial-check.sh`"))
+    assert common.style_problems("Renamed `non-trivial-check.sh`\n```\ndelve \u2014 deeper\n```") == []
 
 
 PREV = GOOD.replace('date: "2026-06-02"', 'date: "2026-06-01"').replace(

@@ -172,6 +172,14 @@ def test_devlog_allows_markdown_and_has_no_social_post_length_limit():
     assert po.lint_post(draft) == [], po.lint_post(draft)
 
 
+def test_links_to_a_project_page_may_hold_a_dash_or_a_banned_word():
+    for name in ("delve", "Foo \u2013 Bar"):
+        linked = DRAFT.replace("Next I plan to check the retry path.", f"See [[{name}]] and [[{name}|the page]].")
+        assert po.lint_post(linked) == [], po.lint_post(linked)
+    fails(DRAFT.replace("Next I plan", "Next I delve in and plan"), "AI-tell phrase 'delve'")
+    fails(DRAFT.replace("Next I plan", "### **Delve deeper**\n\nNext I plan"), "AI-tell phrase 'Delve'")
+
+
 def test_devlog_rejects_placeholders_hype_and_banned_style():
     for text, error in (("<short title>", "## Devlog still has template placeholder"),
                         ("Excited to share a fix", "## Devlog uses a phrase post-style.md bans"),
