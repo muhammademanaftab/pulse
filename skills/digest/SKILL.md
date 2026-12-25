@@ -71,8 +71,8 @@ SKILL file.
    - `skills/shared/humanizer.md` (the AI-writing tells to avoid; applied in step 5b).
      This is the only tone guide: plain English, no AI vocabulary, no em dashes.
 
-5. **Get the open loops to carry** from the previous note (and the items already
-   closed in this date's note, which the overwrite would otherwise lose):
+5. **Get the open loops to carry** from the previous note (and the items already in
+   this date's note, which the overwrite would otherwise lose or reword):
 
    ```bash
    python3 skills/digest/digest.py open-loops --note "<note_path>" > /tmp/pulse-loops.json
@@ -102,9 +102,11 @@ SKILL file.
      the order note-structure.md gives. Write as many result bullets as the work
      needs, per bullet-quality.md. Verify each bullet against the event `response`
      and its tool calls, not the prompt.
-   - **Open loops**: every carried item (kept open, closed, or dropped), every
-     `closed_in_existing` line, the open `legacy_next` items, an open item for
-     every `Open:` bullet in the Work log, or `- None.`.
+   - **Open loops**: every carried item and every `open_in_existing` item (kept open,
+     closed, or dropped), every `closed_in_existing` line, the open `legacy_next` items, an open item for
+     every `Open:` bullet in the Work log, or `- None.`. When an `open_in_existing`
+     item means the same as something you would write, use its exact text and `since`
+     date, in the Work log too. Never write the same item twice in different words.
 
 5b. **Humanizer pass (readability, required).** Before saving, apply the
    `skills/shared/humanizer.md` checklist to every line you wrote (Summary, Work log,
@@ -120,7 +122,7 @@ SKILL file.
    voice). Keep the typed prefixes (`Outcome:`, `Decided:`, `Why:`, `Rejected:`,
    `Bug:`, `Cause:`, `Fix:`, `Rule:`, `Learned:`, `Open:`, `Refs:`), the
    checkboxes and the `(Project, since ...)` tags exactly; they are the note's
-   format, not inline-header lists. Never reword a carried Open loops item.
+   format, not inline-header lists. Never reword a carried or `open_in_existing` item.
 
 6. **Wire the Obsidian graph.** Link the note into its month hub and the index
    (idempotent, creates them if missing):
@@ -131,8 +133,15 @@ SKILL file.
      --hub-prefix "<hub_prefix>" --index "<index_name>"
    ```
 
-7. **Run the gates in order. Any failure stops the run: do not commit, push, or
-   mark rows processed.** Fix the note and re-run the failed gate.
+7. **Run the gates in order. While any of them fails, do not commit, push, or mark
+   rows processed.** Fix the note and re-run the failed gate.
+
+   **A date has failed when a gate or the reviewer still fails after 3 rounds of
+   fixes.** One round is: fix everything that was named, then check again. Count
+   the rounds of steps 7, 7b and 8 together. When a date has failed,
+   stop working on it and report what still fails (in a `pending` run, go on with
+   "When a date fails" below).
+
    - Lint: `python3 skills/digest/digest.py lint "<note_path>" --loops-json /tmp/pulse-loops.json`
    - Coverage: `python3 skills/digest/digest.py coverage --digest-json /tmp/pulse-digest.json --note "<note_path>" --projects-dir "<projects_dir>"`
    - Link health: `python3 skills/digest/digest.py check-links --vault "<notes_repo_dir>" --subfolder "<vault_subfolder first segment>"`
@@ -163,16 +172,16 @@ SKILL file.
      the rows give, each `Bug:` cause and fix are shown in the rows (not guessed),
      each `Rule:` was stated as a standing rule, and each `Outcome:` says what is
      different now, not what was attempted.
-   - **Open loops are honest**: every `carry` item is present; one is closed or
-     dropped only when the rows show it, it is stale per note-structure.md, or it
-     is in `closed_in_existing` (closed by hand, no evidence needed); every
+   - **Open loops are honest**: every `carry` and `open_in_existing` item is present,
+     and no item appears twice in different words; one is closed or dropped only when
+     the rows show it, it is stale per note-structure.md, no row supports it, or it is in `closed_in_existing` (closed by hand, no evidence needed); every
      `closed_in_existing` item is still `- [x]`; every `legacy_next` item is
      either open or done in today's Work log; no open item names work the Work
      log shows finished.
 
    If the reviewer returns FAIL, fix the note for the exact gaps it named, then
-   re-run step 7 (the gates) and re-review. Only proceed to step 8 on PASS. Do not
-   push or mark a note the reviewer has not passed.
+   re-run step 7 (the gates) and re-review, up to the 3 rounds in step 7. Only proceed
+   to step 8 on PASS. Do not push or mark a note the reviewer has not passed.
 
 8. **Carry forward, project pages, commit, push, mark.** When this run is a backfill,
    bring every later daily note in line with it: its new open items are added to
@@ -182,12 +191,31 @@ SKILL file.
    python3 skills/digest/digest.py carry-forward --note "<note_path>"
    ```
 
-   For every `CLOSED ... in <note>` line, open that note and read its Summary: if
-   it still says the closed item is open or unfinished, rewrite that sentence so
-   it no longer does (change nothing else). For every `CARRIED ... into <note>`
-   or `CLOSED ... in <note>` line, lint that note
-   (`digest.py lint "<note>"`). If it fails, fix only what lint names in that
-   note, keeping the carried items, and re-lint.
+   If it prints no `CARRIED` or `CLOSED` line, go on to the project pages. Otherwise:
+
+   - **Carried items.** The items are listed under each `CARRIED ... into <note>`
+     line. A later note may already show one done, so for each item read the Work
+     logs of the notes it was carried into, oldest first. In the first note whose
+     Work log shows it done, change its line in Open loops from `- [ ]` to `- [x]`
+     and add `, done <Mon D>` (that note's date) inside the parentheses. Then run
+     `digest.py carry-forward --note "<that note>"`, which removes the item from
+     every note after it. Do not remove it by hand. If no Work log shows it done,
+     leave it open.
+   - **Closed items.** For every `CLOSED ... in <note>` line, and every note you
+     closed an item in, read that note's Summary: if it still says the closed item is
+     open or unfinished, rewrite that sentence so it no longer does (change nothing
+     else).
+   - **Lint** every note named in a `CARRIED` or `CLOSED` line
+     (`digest.py lint "<note>"`). If one fails, fix only what lint names, keeping the
+     carried items.
+   - **Review the later notes.** Dispatch a fresh reviewer subagent with the full text
+     of `note_path` and of every note named in a `CARRIED` or `CLOSED` line, and the
+     list of carried and closed items. It returns `PASS`, or `FAIL` with the exact
+     gaps, judging only from those notes: each carried item is `- [x]` in the first
+     note whose Work log shows it done, with that note's date, is absent from the
+     notes after it, and is open in the others; and no Summary calls an item open that
+     is closed in that note or an earlier one. On FAIL, fix what it named and review again (same 3 rounds). Go on only on
+     PASS.
 
    Then refresh the project pages (`skills/projects/SKILL.md`, steps 1 to 3):
 
@@ -209,23 +237,29 @@ SKILL file.
    ```
 
    If the push fails or the SHAs differ, stop and do not mark: the rows stay
-   unprocessed, so a later `pending` run picks the date up again (it looks back 14
-   days). For an older date, rerun this skill with that date.
+   unprocessed, so the date stays pending. If the push is verified but marking
+   fails, run `mark-processed` once more. If it fails again, report it and leave the
+   commit: the rows stay pending, and the next `pending` run digests the date again
+   and marks them. A date more than 14 days old is never picked up by `pending`:
+   run this skill with that date.
 
 ## Catch up on every pending day
 
 This is what the nightly routine runs (argument `pending`). It digests the past days
 that still have unprocessed rows, so a day that failed or was missed is tried again.
 
-1. List the dates, one per line, oldest first (at most the 3 most recent, never today):
+1. List the dates. This looks back 14 days, never at today, takes the 3 most recent
+   dates that are pending, and prints them one per line, the oldest of them first:
 
    ```bash
    python3 skills/digest/digest.py pending
    ```
 
    If it exits with an error, keep the error for the report and carry on with the
-   dates it did print. If it prints no dates and no error, report "nothing to digest"
-   and stop.
+   dates it did print. After a timeout or a connection error it does not check older
+   days. If it prints no dates but an error, report "could not check for pending days"
+   with the error, and stop. If it prints no dates and no error, report "nothing to
+   digest" and stop.
 
 2. Run steps 1 to 8 above in full for the first date, its push and its marking
    included, then for the next date, and so on in the order printed. Fetch each date
@@ -242,9 +276,10 @@ that still have unprocessed rows, so a day that failed or was missed is tried ag
    If this prints anything, those changes are not yours: stop the whole run, change
    nothing, and report the files so the user can commit them.
 
-3. **When a date fails**, do not mark its rows. Clear away its unfinished files before
-   the next date, so they do not end up in the next commit. Run the `status` command
-   above again. If it prints files, stash them, naming only the folders
+3. **When a date fails** (step 7 says when; a command that still errors when you run
+   it a second time fails the date too), do not mark its rows. Clear away its unfinished
+   files before the next date, so they do not end up in the next commit. Run the
+   `status` command above again. If it prints files, stash them, naming only the folders
    (`<vault_subfolder>`, `<projects_dir>`) it printed files from:
 
    ```bash
@@ -255,9 +290,9 @@ that still have unprocessed rows, so a day that failed or was missed is tried ag
    report it. Do not use `git reset`, `git clean` or `git checkout` here, and do not
    apply the stash later: the note is rebuilt from the rows.
 
-   If the date was already committed and only its push failed, leave the commit. It
-   passed the gates and the reviewer, and the next push takes it along. Its rows still
-   stay unmarked, and the next run checks that day again.
+   If the date was already committed and only its push or its marking failed, leave the
+   commit. It passed the gates and the reviewer, and the next push takes it along. Its
+   rows stay unmarked, so the date stays pending.
 
    Then carry on with the next date.
 
