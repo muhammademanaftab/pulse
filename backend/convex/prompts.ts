@@ -1,5 +1,23 @@
 import { v } from "convex/values";
-import { internalMutation, internalQuery } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
+
+async function changeExisting(
+  ctx: MutationCtx,
+  ids: Id<"prompts">[],
+  change: (id: Id<"prompts">) => Promise<void>,
+): Promise<{ changed: number; missing: number }> {
+  let missing = 0;
+  for (const id of ids) {
+    try {
+      await change(id);
+    } catch (error) {
+      if (await ctx.db.get("prompts", id)) throw error;
+      missing++;
+    }
+  }
+  return { changed: ids.length - missing, missing };
+}
 
 export const insert = internalMutation({
   args: {
@@ -59,10 +77,10 @@ export const markProcessed = internalMutation({
   handler: async (ctx, args) => {
     const ids = args.ids.map((id) => ctx.db.normalizeId("prompts", id));
     if (!ids.every((id) => id !== null)) return null;
-    const now = Date.now();
-    for (const id of ids) {
-      await ctx.db.patch(id, { processed: true, processedAt: now });
-    }
-    return { count: ids.length };
+    const processedAt = Date.now();
+    const { changed, missing } = await changeExisting(ctx, ids, (id) =>
+      ctx.db.patch("prompts", id, { processed: true, processedAt }),
+    );
+    return { count: changed, missing };
   },
 });

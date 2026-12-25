@@ -1,6 +1,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import schema from "../convex/schema";
+import type { Id } from "../convex/_generated/dataModel";
 
 const modules = import.meta.glob("../convex/**/*.*s");
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -265,4 +266,32 @@ test("mark-processed refuses invalid ids and marks nothing", async () => {
   }
   expect((await post(t, "/mark-processed", { ids: id })).status).toBe(400);
   expect(await list(t, "/unprocessed")).toHaveLength(1);
+});
+
+test("a deleted row does not block marking the rest of its batch", async () => {
+  const t = setup();
+  const [first, deleted, last] = [
+    await ingest(t, { event_id: "a" }),
+    await ingest(t, { event_id: "b" }),
+    await ingest(t, { event_id: "c" }),
+  ];
+  await t.run((ctx) => ctx.db.delete(deleted as Id<"prompts">));
+  expect(await post(t, "/mark-processed", { ids: [first, deleted, last] })).toEqual({
+    status: 200,
+    body: { ok: true, count: 2, missing: 1 },
+  });
+  expect(await list(t, "/unprocessed")).toEqual([]);
+});
+
+test("marking reads each row once, so a heavy batch stays inside the limits", async () => {
+  const t = convexTest({ schema, modules, transactionLimits: true });
+  const ids = [];
+  for (let i = 0; i < 12; i++) {
+    ids.push(await ingest(t, { event_id: `big-${i}`, response: "x".repeat(890_000) }));
+  }
+  expect((await post(t, "/mark-processed", { ids })).body).toEqual({
+    ok: true,
+    count: 12,
+    missing: 0,
+  });
 });
