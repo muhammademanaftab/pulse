@@ -16,8 +16,8 @@ from datetime import date, datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (
-    BANNED_RE, DASH_RE, cfg_get, get_tz, h2_body, list_dated_notes, load_config, notes_repo_dir, parse_day,
-    parse_note, read_loop, read_note, strip_code_blocks, utf8_stdio)
+    cfg_get, get_tz, h2_body, list_dated_notes, load_config, notes_repo_dir, parse_day,
+    parse_note, read_loop, read_note, strip_code_blocks, style_problems, utf8_stdio)
 
 SECTIONS = ["## Yesterday", "## Today", "## Blockers"]
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
@@ -82,11 +82,7 @@ def lint_standup(raw: str) -> list[str]:
     for number, line in enumerate(raw.splitlines(), 1):
         if PLACEHOLDER_RE.search(line):
             problems.append(f"line {number}: template placeholder")
-        if DASH_RE.search(line):
-            problems.append(f"line {number}: em/en dash")
-        if BANNED_RE.search(line):
-            problems.append(f"line {number}: AI-tell phrase (see humanizer.md)")
-    return problems
+    return problems + style_problems(raw)
 
 
 def cmd_lint(args) -> int:

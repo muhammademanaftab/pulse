@@ -145,6 +145,7 @@ def test_collect_uses_configured_timezone_and_returns_json():
 def test_lint_sections_bullets_placeholders_and_style():
     assert st.lint_standup(DRAFT) == []
     assert st.lint_standup("\ufeff" + DRAFT) == []
+    assert st.lint_standup(DRAFT.replace("No blockers recorded.", "Ran `delve` on [[Foo \u2013 Bar|Foo]].")) == []
     for text, expected in (
         (DRAFT.replace("## Today", "## Tomorrow"), "sections must be exactly"),
         (DRAFT + "\n## Extra\n\n- x\n", "sections must be exactly"),
