@@ -134,12 +134,15 @@ def test_upgrade_adds_stop_failure_and_changes_nothing_else():
 
 
 def test_stop_failure_is_not_added_for_an_old_or_unknown_version():
-    for version, reason in (((2, 1, 77), "older than 2.1.78"), ((2, 0, 99), "older than 2.1.78"),
-                            (None, "could not tell")):
+    for version, reason, fix in (((2, 1, 77), "older than 2.1.78", "update Claude Code"),
+                                 ((2, 0, 99), "older than 2.1.78", "update Claude Code"),
+                                 (None, "could not read a version from",
+                                  "make sure `claude` runs in this terminal")):
         with installation(version):
             out = install_hook()
             assert read_settings() == {"hooks": {"Stop": [our_group()]}}
-            assert reason in out and "API error" in out and "run this again" in out, out
+            assert reason in out and "API error" in out and f"{fix} and run this again" in out, out
+            assert version or "update Claude Code" not in out, out
             before = Path(setup.SETTINGS).read_bytes()
             assert "no change" in install_hook()
             assert Path(setup.SETTINGS).read_bytes() == before

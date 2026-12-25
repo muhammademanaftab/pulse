@@ -223,10 +223,11 @@ def install_hook() -> None:
     else:
         print("   hooks already present in settings.json (no change)")
     if not our_hooks(hooks.get("StopFailure")):
-        reason = (f"Claude Code {'.'.join(map(str, version))} is older than 2.1.78" if version
-                  else "could not tell your Claude Code version")
+        reason, fix = ((f"Claude Code {'.'.join(map(str, version))} is older than 2.1.78",
+                        "update Claude Code") if version else
+                       ("could not read a version from `claude --version`", "make sure `claude` runs in this terminal"))
         print(f"   {reason}, so turns that end in an API error won't be recorded; "
-              "update Claude Code and run this again to add them")
+              f"{fix} and run this again to add them")
     if os.path.isfile(LEGACY_HOOK) and not os.path.islink(LEGACY_HOOK):
         shutil.copy(os.path.join(HERE, "capture.py"), LEGACY_HOOK)
         print(f"   refreshed the older copy at {LEGACY_HOOK} (other settings files may still "
