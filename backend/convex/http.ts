@@ -1,6 +1,7 @@
 import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { retentionDays } from "./retention";
 
 const http = httpRouter();
 
@@ -108,7 +109,7 @@ const listRows = (onlyUnprocessed: boolean) =>
       endTs,
       onlyUnprocessed,
     });
-    return json({ rows });
+    return json({ rows, retentionDays: retentionDays() });
   });
 
 http.route({ path: "/unprocessed", method: "GET", handler: listRows(true) });

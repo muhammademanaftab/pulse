@@ -1,6 +1,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { internal } from "../convex/_generated/api";
+import crons from "../convex/crons";
 import http from "../convex/http";
 import schema from "../convex/schema";
 import type { Id } from "../convex/_generated/dataModel";
@@ -19,6 +20,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
@@ -373,4 +376,89 @@ test("only the four routes are reachable over HTTP and only siteUrl is public", 
   );
   const publicNames = functions.flat().filter(([, fn]) => fn?.isPublic && !fn.isHttp);
   expect(publicNames.map(([name]) => name)).toEqual(["siteUrl"]);
+});
+
+async function runRetention(t: Backend) {
+  vi.useFakeTimers();
+  await t.mutation(internal.retention.deleteExpired, {});
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+}
+
+const daysAgo = (days: number, offsetMs = 0) =>
+  new Date(Date.now() - days * DAY_MS + offsetMs).toISOString();
+
+test("all and unprocessed report the retention limit, or null when it is off", async () => {
+  const t = setup();
+  for (const [value, expected] of [
+    [undefined, null],
+    ["", null],
+    ["0", null],
+    ["29", null],
+    ["-90", null],
+    ["45.5", null],
+    ["1e3", null],
+    ["90 days", null],
+    ["30", 30],
+    ["365", 365],
+  ] as const) {
+    vi.stubEnv("RETENTION_DAYS", value);
+    for (const path of ["/all", "/unprocessed"]) {
+      const { body } = await send(t, `${path}?startTs=${DAY_START}&endTs=${DAY_END}`);
+      expect(body).toEqual({ rows: [], retentionDays: expected });
+    }
+  }
+});
+
+test("retention deletes only processed rows older than the limit", async () => {
+  const t = setup();
+  vi.stubEnv("RETENTION_DAYS", "30");
+  const expired = await ingest(t, { event_id: "a", timestamp: daysAgo(30) });
+  await ingest(t, { event_id: "b", timestamp: daysAgo(31) });
+  const recent = await ingest(t, { event_id: "c", timestamp: daysAgo(30, 60_000) });
+  await post(t, "/mark-processed", { ids: [expired, recent] });
+  await runRetention(t);
+  expect((await stored(t)).map((row) => row.eventId)).toEqual(["b", "c"]);
+});
+
+test("retention works through a large backlog inside the transaction limits", async () => {
+  const t = convexTest({ schema, modules, transactionLimits: true });
+  vi.stubEnv("RETENTION_DAYS", "30");
+  const ids = [];
+  for (let i = 0; i < 25; i++) {
+    ids.push(
+      await ingest(t, {
+        event_id: `old-${i}`,
+        timestamp: daysAgo(40, i),
+        response: "x".repeat(890_000),
+      }),
+    );
+  }
+  for (const id of ids) await post(t, "/mark-processed", { ids: [id] });
+  await runRetention(t);
+  expect(await stored(t)).toEqual([]);
+});
+
+test("retention is off without a valid limit, and says so when one is set", async () => {
+  const t = setup();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const id = await ingest(t, { timestamp: daysAgo(400) });
+  await post(t, "/mark-processed", { ids: [id] });
+  await runRetention(t);
+  expect(warn).not.toHaveBeenCalled();
+  vi.stubEnv("RETENTION_DAYS", "7");
+  await runRetention(t);
+  expect(warn).toHaveBeenCalledExactlyOnceWith(
+    'RETENTION_DAYS is "7", not a whole number of 30 or more. Nothing is deleted.',
+  );
+  expect(await stored(t)).toHaveLength(1);
+});
+
+test("retention runs once a day", () => {
+  expect(Object.values(crons.crons)).toEqual([
+    {
+      name: "retention:deleteExpired",
+      args: [{}],
+      schedule: { type: "daily", hourUTC: 3, minuteUTC: 17 },
+    },
+  ]);
 });
