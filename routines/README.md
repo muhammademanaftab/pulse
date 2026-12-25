@@ -19,7 +19,7 @@ digest; the weekly synth uses the same shape with the changes noted underneath.
 | **Name** | `Pulse Daily Digest` |
 | **Instructions** | the fenced block in [digest.md](digest.md) |
 | **Model** | latest Sonnet or Opus |
-| **Repos** | your **notes** repo (gets the note). For the pulse code, pick one below. |
+| **Repos** | your **notes** repo (gets the note). Attach at least one repo, see [Notes repo access](#notes-repo-access-pick-one). For the pulse code, pick one below. |
 | **Trigger** | daily, early in the morning (e.g. `4:07 AM` in your timezone), see [Trigger times](#trigger-times) |
 | **Environment** | the `pulse` cloud environment below |
 | **Permissions** | allow git push to the notes repo, and subagents (each skill has a reviewer subagent check its work before pushing) |
@@ -73,8 +73,9 @@ NOTES_REPO_REMOTE=https://github.com/<you>/<notes-repo>.git
 GITHUB_TOKEN=<fine-grained PAT, contents read/write on the notes repo>
 ```
 
-`NOTES_REPO` is the folder name of your notes repo in the routine's workspace; the
-routine instructions turn it into an absolute path before running anything.
+`NOTES_REPO` is the folder name of your notes repo in the routine's workspace (for an
+attached repo, its name on GitHub); the routine instructions work out its full path once
+and set it in every command.
 `CONVEX_URL` and `CONVEX_TOKEN` are the same values `~/.pulse/.env` holds. `GITHUB_TOKEN`
 is only needed for the token path (skip it if you attach the notes repo as a connector).
 
@@ -96,10 +97,15 @@ share it.
 
 - **Attach the repo:** add your notes repo to the routine; claude.ai handles checkout and
   push. No `GITHUB_TOKEN` needed.
-- **Token:** set `GITHUB_TOKEN` + `NOTES_REPO_REMOTE`; the routine clones and pushes via
-  `https://x-access-token:${GITHUB_TOKEN}@github.com/<you>/<notes-repo>.git`.
+- **Token:** only if you cannot attach the notes repo. Set `GITHUB_TOKEN` +
+  `NOTES_REPO_REMOTE`; the routine clones and pushes via
+  `https://x-access-token:${GITHUB_TOKEN}@github.com/<you>/<notes-repo>.git`. You still
+  have to attach at least one other GitHub repo: with none, claude.ai can create a chat
+  task instead of a [Claude Code task](https://code.claude.com/docs/en/routines). If
+  that repo is named `pulse`, the routine runs its code (see above).
 
-The notes repo must exist on GitHub for the routine to push to it.
+The notes repo must exist on GitHub, with at least one commit, for the routine to push
+to it.
 
 claude.ai pushes to a new `claude/` branch unless the instructions name another one, so
 each instruction block says to push to the default branch. If your older notes are on
@@ -108,5 +114,9 @@ each instruction block says to push to the default branch. If your older notes a
 ## Rule every routine follows
 
 Never push when a gate or the reviewer fails, and never mark rows processed until the
-push is verified. A failed day's rows stay unprocessed, and the next digest runs try
-that day again for 14 days. After that, run the digest for that date by hand.
+push is verified.
+
+A failed day's rows stay unprocessed, so the day keeps waiting. Each digest run looks
+back 14 days and takes the 3 most recent waiting days. If more than about 10 days are
+waiting, the oldest pass 14 days before their turn comes. Digest those by hand: in your
+pulse clone, ask Claude to follow `skills/digest/SKILL.md` for the date (`YYYY-MM-DD`).
