@@ -642,6 +642,17 @@ def test_tag_allows_parentheses_and_full_month_names_after_since():
     assert common.read_loop("- None.") is None
 
 
+def test_loop_state_tells_done_from_dropped():
+    for mark, progress, state in (
+        (" ", "", "open"), (" ", "; dropped the first plan", "open"),
+        ("x", "", "done"), ("X", ", done Jun 5", "done"), ("x", "; dropped the cache, done Jun 5", "done"),
+        ("x", ", dropped Jun 5: stale", "dropped"), ("x", ", dropped Jun 5: replaced, done by Sam", "dropped"),
+        ("x", "; retried Jun 3 (failed), dropped June 5: not needed", "dropped")):
+        line = f"- [{mark}] Load test. (Alerts, since Jun 2{progress})"
+        assert common.read_loop(line)["state"] == state, line
+    assert common.read_loop("- [x] Load test, dropped")["state"] == "done"
+
+
 def test_closed_item_with_parentheses_or_a_full_month_passes_lint():
     closed = GOOD.replace("- Open: Add the preview button to mobile.\n", "").replace(
         "- [ ] Add the preview button to mobile. (Web App, since Jun 2)",

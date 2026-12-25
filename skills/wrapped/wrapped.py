@@ -73,7 +73,8 @@ def collect(cfg, month=None, year=None, today=None):
     sources, candidates, transitions = [], [], []
     days, projects, loop_states = set(), {}, {}
     typed = dict.fromkeys(KINDS, 0)
-    loop_counts = dict.fromkeys(("first_seen_open", "first_seen_closed", "closed_after_open", "reopened"), 0)
+    loop_counts = dict.fromkeys(("first_seen_open", "first_seen_done", "first_seen_dropped",
+                                 "done_after_open", "dropped_after_open", "reopened"), 0)
     for path in list_dated_notes(os.path.join(repo, daily)):
         try:
             day = date.fromisoformat(os.path.basename(path)[:-3])
@@ -103,18 +104,20 @@ def collect(cfg, month=None, year=None, today=None):
             if not item:
                 continue
             key = (item["project"], item["text"], item["since"])
-            closed = not item["open"]
+            state = item["state"]
             previous = loop_states.get(key)
             event = None
             if previous is None:
-                event = "first_seen_closed" if closed else "first_seen_open"
-            elif previous != closed:
-                event = "closed_after_open" if closed else "reopened"
-            loop_states[key] = closed
+                event = f"first_seen_{state}"
+            elif state == "open" and previous != "open":
+                event = "reopened"
+            elif state != "open" and previous == "open":
+                event = f"{state}_after_open"
+            loop_states[key] = state
             if event:
                 loop_counts[event] += 1
                 transitions.append({**source, "project": item["project"], "text": item["text"],
-                                    "since": item["since"], "event": event})
+                                    "since": item["since"], "tag": item["tag"], "event": event})
 
     month_counts = Counter(day.isoformat()[:7] for day in days)
     weekday_counts = Counter(day.weekday() for day in days)
@@ -131,7 +134,7 @@ def collect(cfg, month=None, year=None, today=None):
         "days_by_month": by_month, "busiest_months": busiest(by_month),
         "days_by_weekday": by_weekday, "busiest_weekdays": busiest(by_weekday),
         "typed_bullets": typed, "outcome_candidates": candidates,
-        "loops": {**loop_counts, "last_seen_open": sum(not closed for closed in loop_states.values()),
+        "loops": {**loop_counts, "last_seen_open": sum(state == "open" for state in loop_states.values()),
                   "observations": transitions},
     }
 

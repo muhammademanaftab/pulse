@@ -112,7 +112,7 @@ def entries(path: str, vault: str):
         item = read_loop(ln)
         if item and item["project"]:
             yield {**base, "project": item["project"], "type": "open",
-                   "text": item["text"], "state": "open" if item["open"] else "closed"}
+                   "text": item["text"], "state": item["state"], "tag": item["tag"]}
 
 
 def score(entry: dict, query: list[str]) -> int:

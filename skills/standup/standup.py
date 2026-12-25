@@ -56,7 +56,7 @@ def collect(cfg: dict, requested: str | None, today: date) -> dict:
     open_items = []
     for line in (h2_body(text, "## Open loops") or "").splitlines():
         item = read_loop(line)
-        if item and item["open"]:
+        if item and item["state"] == "open":
             open_items.append({"project": item["project"], "text": item["text"]})
     return {"notes_repo_dir": repo, "source_date": source_date.isoformat(),
             "today": today.isoformat(), "note": os.path.relpath(path, repo).replace("\\", "/"),

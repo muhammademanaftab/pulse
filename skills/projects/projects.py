@@ -77,7 +77,7 @@ def collect(daily_dir: str, vault: str, ignore: set[str], names: dict[str, str])
     for ln in ledger.splitlines():
         item = read_loop(ln)
         label = names.get(item["project"].lower()) if item and item["project"] else None
-        if label in projects and item["open"]:
+        if label in projects and item["state"] == "open":
             projects[label]["open"].append(f"- {item['text']} (since {item['since']})")
     return projects, unsafe
 
