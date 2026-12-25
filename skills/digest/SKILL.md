@@ -2,7 +2,7 @@
 name: digest
 description: Turn a day of captured Claude Code sessions into a readable Obsidian daily note in the user's notes repo. Use when the user asks to digest a day, build the daily note, or catch up the daily memory. Also run unattended by the nightly digest routine.
 disable-model-invocation: true
-argument-hint: "[date: YYYY-MM-DD | yesterday | today, default yesterday]"
+argument-hint: "[date: YYYY-MM-DD | yesterday | today | pending, default yesterday]"
 ---
 
 # Digest (L3): captured rows to an Obsidian daily note
@@ -31,7 +31,8 @@ SKILL file.
 ## Steps
 
 1. **Resolve the date.** Use the argument if given (`YYYY-MM-DD`, `yesterday`, or
-   `today`), else `yesterday`.
+   `today`), else `yesterday`. If the argument is `pending`, follow
+   "Catch up on every pending day" below, which runs these steps once per date.
 
 2. **Get the prepared buckets** (fetches the whole day's rows from Convex via
    `~/.pulse/.env`, applies the optional label map, buckets by project,
@@ -207,8 +208,60 @@ SKILL file.
    ```
 
    If the push fails or the SHAs differ, stop and do not mark: the rows stay
-   unprocessed. The nightly
-   routine only digests yesterday, so rerun this skill for that date to backfill it.
+   unprocessed, so a later `pending` run picks the date up again (it looks back 14
+   days). For an older date, rerun this skill with that date.
+
+## Catch up on every pending day
+
+This is what the nightly routine runs (argument `pending`). It digests the past days
+that still have unprocessed rows, so a day that failed or was missed is tried again.
+
+1. List the dates, one per line, oldest first (at most the 3 most recent, never today):
+
+   ```bash
+   python3 skills/digest/digest.py pending
+   ```
+
+   If it exits with an error, keep the error for the report and carry on with the
+   dates it did print. If it prints no dates and no error, report "nothing to digest"
+   and stop.
+
+2. Run steps 1 to 8 above in full for the first date, its push and its marking
+   included, then for the next date, and so on in the order printed. Fetch each date
+   again in its own step 2; never reuse a `/tmp` file from the date before. Where a
+   step says to stop, only that date stops.
+
+   Right after the first step 2 that works, before writing anything, check that the
+   folders this skill writes to have no uncommitted changes:
+
+   ```bash
+   git -C "<notes_repo_dir>" status --porcelain -- "<vault_subfolder>" "<projects_dir>"
+   ```
+
+   If this prints anything, those changes are not yours: stop the whole run, change
+   nothing, and report the files so the user can commit them.
+
+3. **When a date fails**, do not mark its rows. Clear away its unfinished files before
+   the next date, so they do not end up in the next commit. Run the `status` command
+   above again. If it prints files, stash them, naming only the folders
+   (`<vault_subfolder>`, `<projects_dir>`) it printed files from:
+
+   ```bash
+   git -C "<notes_repo_dir>" stash push --include-untracked -m "pulse: <date> failed" -- "<folder>"
+   ```
+
+   Then run `status` once more. If it still prints anything, stop the whole run and
+   report it. Do not use `git reset`, `git clean` or `git checkout` here, and do not
+   apply the stash later: the note is rebuilt from the rows.
+
+   If the date was already committed and only its push failed, leave the commit. It
+   passed the gates and the reviewer, and the next push takes it along. Its rows still
+   stay unmarked, and the next run checks that day again.
+
+   Then carry on with the next date.
+
+4. Report one line per date: the note path and commit SHA, "no captured sessions", or
+   the step that failed and why. Add any error from `pending`.
 
 ## Rules
 

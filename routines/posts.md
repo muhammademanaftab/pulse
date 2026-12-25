@@ -4,8 +4,8 @@ Drafts a LinkedIn post, an X thread and a devlog about last week from your weekl
 note and pushes the drafts file to your notes repo, once a week, with your machine
 off.
 Create it per [README.md](README.md) (Name, Model, repos, the `pulse` environment,
-permissions). Trigger: weekly, after the synth routine has run (for example an
-hour later on Monday morning) in `PULSE_TZ`.
+permissions). Trigger: weekly, after the synth routine has run (for example
+Monday at 8:07 AM) in `PULSE_TZ`.
 
 It only writes drafts for you to review. It never posts anything and needs no
 LinkedIn or X access. It does not touch Convex, so `CONVEX_URL` and `CONVEX_TOKEN`

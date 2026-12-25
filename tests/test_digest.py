@@ -6,7 +6,7 @@ Stdlib only, no test framework: plain asserts, runnable directly.
     python3 tests/test_digest.py
 
 Covers the typed-bullet lint, open-loop carry-forward, scratch-folder label
-folding, and the before-noon deferral.
+folding, the before-noon deferral, and finding days still to digest.
 """
 from __future__ import annotations
 
@@ -18,7 +18,8 @@ import os
 import re
 import sys
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -495,6 +496,101 @@ def with_fake_convex(fn, respond):
         for k, v in old_env.items():
             os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
     return seen
+
+
+def run_pending(now, rows, days=14, limit=3, broken=()):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    def respond(req):
+        url = urlparse(req.full_url)
+        assert url.path == "/unprocessed" and req.get_header("Authorization") == "Bearer t", req.full_url
+        q = parse_qs(url.query)
+        start, end = int(q["startTs"][0]), int(q["endTs"][0])
+        windows.append((start, end))
+        if start in broken:
+            raise OSError("boom")
+        return {"rows": [{"_id": str(ts), "ts": ts} for ts in rows if start <= ts < end]}
+
+    windows, result = [], {}
+    out, err = io.StringIO(), io.StringIO()
+
+    def run():
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            result["rc"] = dg.cmd_pending(type("A", (), {"days": days, "limit": limit}))
+
+    old_datetime, old_tz = dg.datetime, dg.get_tz
+    dg.datetime, dg.get_tz = Clock, lambda cfg: now.tzinfo
+    try:
+        with_fake_convex(run, respond)
+    finally:
+        dg.datetime, dg.get_tz = old_datetime, old_tz
+    return result["rc"], out.getvalue().split("\n")[:-1], err.getvalue(), windows
+
+
+def ms(*when, tz=timezone.utc) -> int:
+    return int(datetime(*when, tzinfo=tz).timestamp() * 1000)
+
+
+def test_pending_lists_missed_days_oldest_first_without_today():
+    now = datetime(2026, 6, 10, 4, 7, tzinfo=timezone.utc)
+    rows = [ms(2026, 6, 10, 1), ms(2026, 6, 9, 23, 59), ms(2026, 6, 7), ms(2026, 6, 7, 9), ms(2026, 5, 26, 12)]
+    rc, dates, err, windows = run_pending(now, rows)
+    assert (rc, dates, err) == (0, ["2026-06-07", "2026-06-09"], ""), (rc, dates, err)
+    assert len(windows) == 14 and all(end - start == 86400000 for start, end in windows), windows
+    assert run_pending(now, rows, days=15)[1] == ["2026-05-26", "2026-06-07", "2026-06-09"]
+
+
+def test_pending_keeps_the_most_recent_days_when_over_the_limit():
+    now = datetime(2026, 6, 10, 4, 7, tzinfo=timezone.utc)
+    rows = [ms(2026, 6, d, 12) for d in range(1, 10)]
+    assert run_pending(now, rows)[1] == ["2026-06-07", "2026-06-08", "2026-06-09"]
+    assert run_pending(now, rows, limit=1)[1] == ["2026-06-09"]
+
+
+def test_pending_prints_nothing_when_all_is_digested():
+    now = datetime(2026, 6, 10, 4, 7, tzinfo=timezone.utc)
+    assert run_pending(now, [ms(2026, 6, 10, 2)])[:3] == (0, [], "")
+
+
+def test_pending_reports_a_day_it_cannot_check_and_still_lists_the_others():
+    now = datetime(2026, 6, 10, 4, 7, tzinfo=timezone.utc)
+    rows = [ms(2026, 6, 9, 12), ms(2026, 6, 7, 12)]
+    rc, dates, err, _ = run_pending(now, rows, broken=[ms(2026, 6, 8)])
+    assert (rc, dates) == (1, ["2026-06-07", "2026-06-09"]), (rc, dates)
+    assert json.loads(err) == {"error": "fetch failed: boom", "date": "2026-06-08"}, err
+
+
+def test_pending_uses_local_days_of_23_and_25_hours():
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("Europe/Berlin")
+    except Exception:
+        print("   skipped: no timezone data on this machine")
+        return
+    hour = 3600000
+    for day, hours in ((datetime(2026, 3, 29), 23), (datetime(2026, 10, 25), 25)):
+        last, after = day + timedelta(hours=23, minutes=59), day + timedelta(days=1)
+        now = (after + timedelta(hours=4)).replace(tzinfo=tz)
+        rows = [int(t.replace(tzinfo=tz).timestamp() * 1000) for t in (last, after)]
+        _, dates, _, windows = run_pending(now, rows)
+        assert dates == [day.strftime("%Y-%m-%d")], dates
+        assert windows[0][1] - windows[0][0] == hours * hour, windows[0]
+        assert all(older[1] == newer[0] for newer, older in zip(windows, windows[1:])), windows
+
+
+def test_pending_without_credentials_or_https_is_an_error():
+    now = datetime(2026, 6, 10, 4, 7, tzinfo=timezone.utc)
+    old = dg.load_convex_env
+    try:
+        for creds, needle in (((None, None), "no CONVEX_URL"), (("http://x.example", "t"), "https://")):
+            dg.load_convex_env = lambda: creds
+            rc, dates, err, windows = run_pending(now, [ms(2026, 6, 9)])
+            assert (rc, dates, windows) == (2, [], []) and needle in json.loads(err)["error"], (rc, err)
+    finally:
+        dg.load_convex_env = old
 
 
 def test_install_probe_row_is_marked_but_never_digested():

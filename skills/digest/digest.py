@@ -2,6 +2,7 @@
 """Pulse digester (L3): the one script the digest skill calls.
 
 Subcommands (run `digest.py <cmd> -h` for each):
+  pending       print the past days that still have unprocessed rows, oldest first
   fetch         pull a whole day's rows from Convex, bucket by project, print JSON
   render-block  render one Work-log project heading + bullets (correct linking)
   month-links   wire the dated note into its month hub + folder index (idempotent)
@@ -246,6 +247,39 @@ def defer_today(date: str, now: datetime, include_today: bool) -> bool:
     return not include_today and date == now.strftime("%Y-%m-%d") and now.hour < 12
 
 
+def day_rows(url: str, token: str, endpoint: str, date: str, tz) -> list[dict]:
+    start = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=tz)
+    start_ms, end_ms = int(start.timestamp() * 1000), int((start + timedelta(days=1)).timestamp() * 1000)
+    req = Request(f"{url.rstrip('/')}/{endpoint}?startTs={start_ms}&endTs={end_ms}",
+                  headers={"Authorization": f"Bearer {token}"})
+    with urlopen(req, timeout=30) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return data.get("rows", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+
+
+def cmd_pending(args) -> int:
+    url, token, error = convex_creds()
+    if error:
+        print(json.dumps({"error": error}), file=sys.stderr)
+        return 2
+    tz = get_tz(load_config())
+    now = datetime.now(tz)
+    dates, failed = [], False
+    for back in range(1, args.days + 1):
+        if len(dates) == args.limit:
+            break
+        date = (now - timedelta(days=back)).strftime("%Y-%m-%d")
+        try:
+            if day_rows(url, token, "unprocessed", date, tz):
+                dates.append(date)
+        except Exception as e:
+            print(json.dumps({"error": f"fetch failed: {e}", "date": date}), file=sys.stderr)
+            failed = True
+    for date in reversed(dates):
+        print(date)
+    return 1 if failed else 0
+
+
 def cmd_fetch(args) -> int:
     cfg = load_config()
     tz = get_tz(cfg)
@@ -260,16 +294,11 @@ def cmd_fetch(args) -> int:
         print(json.dumps({"error": error, "date": date}), file=sys.stderr)
         return 2
 
-    start = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=tz)
-    start_ms, end_ms = int(start.timestamp() * 1000), int((start + timedelta(days=1)).timestamp() * 1000)
-    endpoint = f"{url.rstrip('/')}/all?startTs={start_ms}&endTs={end_ms}"
     try:
-        with urlopen(Request(endpoint, headers={"Authorization": f"Bearer {token}"}), timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        rows = day_rows(url, token, "all", date, tz)
     except Exception as e:
         print(json.dumps({"error": f"fetch failed: {e}", "date": date}), file=sys.stderr)
         return 1
-    rows = data.get("rows", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
 
     labels = load_labels(os.path.expanduser(
         cfg_get(cfg, "project_labels", None, os.path.join(pulse_home(), "project-labels.yaml"))))
@@ -686,6 +715,11 @@ def main() -> int:
     utf8_stdio()
     p = argparse.ArgumentParser(description="Pulse digester (L3).")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    pe = sub.add_parser("pending", help="print the past days that still have unprocessed rows")
+    pe.add_argument("--days", type=int, default=14, help="how many days back to look, not counting today")
+    pe.add_argument("--limit", type=int, default=3, help="print at most this many, the most recent ones")
+    pe.set_defaults(fn=cmd_pending)
 
     f = sub.add_parser("fetch", help="fetch a day's rows from Convex -> JSON")
     f.add_argument("--date", default="yesterday")

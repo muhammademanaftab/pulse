@@ -2,8 +2,9 @@
 
 Builds last week's weekly note from your daily notes and pushes it to your notes
 repo, once a week, with your machine off. Create it per [README.md](README.md)
-(Name, Model, repos, the `pulse` environment, permissions). Trigger: weekly, early
-in the week (e.g. Monday morning) in `PULSE_TZ`, so the just-finished week is complete.
+(Name, Model, repos, the `pulse` environment, permissions). Trigger: weekly, on
+Monday morning in `PULSE_TZ`, a few hours after the digest (for example 7:07 AM),
+because Sunday's note is written by Monday's digest run.
 
 The synth reads your daily notes, so it needs the notes repo. It does not touch
 Convex, so `CONVEX_URL` and `CONVEX_TOKEN` are not required for this routine.

@@ -87,7 +87,8 @@ Run everything from the repo root. Do the phases in order.
    - **Model:** latest Sonnet or Opus
    - **Repos:** attach their notes repo. For the pulse code, either attach this repo
      too, or let the routine clone it at runtime (recommended, only the notes repo attached)
-   - **Trigger:** daily, late evening in their timezone
+   - **Trigger:** daily, early morning in their timezone (suggest 4:07 AM), using the
+     daily preset. Not late evening: the digest only writes days that are over
    - **Environment** `pulse`: **Network access = Full**, and these `.env` variables
      (tell them to copy the `CONVEX_URL` and `CONVEX_TOKEN` lines straight from
      `~/.pulse/.env`; do not read the token out or print it in the chat):

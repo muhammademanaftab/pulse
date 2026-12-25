@@ -65,7 +65,7 @@ Every other skill just reads those notes. These work today:
 - **Post drafts**: a LinkedIn post, an X thread and a devlog about your week, written from your notes for you to review. Pulse never posts for you.
 - **Standup**: a short Yesterday, Today and Blockers draft from your latest completed daily note. Run `skills/standup/SKILL.md` when you need a team update; it never sends the draft.
 
-More can follow the same pattern (a brag document for a review): small skills that read your notes. They are all possible because your history is plain files you own, not locked inside an app.
+More can follow the same pattern: small skills that read your notes. They are all possible because your history is plain files you own, not locked inside an app.
 
 ## How it works
 
@@ -176,8 +176,9 @@ The digest writes into your notes repo, never into this one:
 ```
 
 The nightly digest, the weekly synth and the weekly post drafts all run as claude.ai
-routines and work with your machine off. See [routines/](routines/) for the routines and the exact fields to
-fill in.
+routines and work with your machine off. If a day fails or is missed, the next nightly
+runs try it again for 14 days. See [routines/](routines/) for the routines and the exact
+fields to fill in.
 
 ## Configuration
 
@@ -206,7 +207,7 @@ project name in your notes (`my-app-backend: My App`), and to list scratch folde
 
 ## Status
 
-Pulse is early (0.x). Capture, the daily note, project pages, the weekly recap, recall, the standup and post drafts (including a devlog) work today. A brag document is planned, not built yet. Expect rough edges and breaking changes until 1.0.
+Pulse is early (0.x). Capture, the daily note, project pages, the weekly recap, recall, the standup and post drafts (including a devlog) work today. Expect rough edges and breaking changes until 1.0.
 
 ## Contributing
 
