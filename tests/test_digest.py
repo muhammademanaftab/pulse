@@ -18,7 +18,7 @@ import os
 import re
 import sys
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta, tzinfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -654,7 +654,7 @@ def test_fetch_reads_whole_day_and_marks_only_new_rows():
     assert got["event_count"] == 2 and [b["project"] for b in got["buckets"]] == ["Web App"], got
 
 
-def with_fake_convex(fn, respond):
+def with_fake_convex(fn, respond, **extra_env):
     """Run fn() with Convex creds set and urlopen replaced; returns the requests seen."""
     seen = []
 
@@ -670,7 +670,7 @@ def with_fake_convex(fn, respond):
         return Resp(json.dumps(respond(req)).encode())
 
     env = {"PULSE_HOME": tempfile.mkdtemp(), "CONVEX_URL": "https://x.example",
-           "CONVEX_TOKEN": "t", "PULSE_TZ": "UTC"}
+           "CONVEX_TOKEN": "t", "PULSE_TZ": "UTC", **extra_env}
     old_env, old_open = {k: os.environ.get(k) for k in env}, dg.urlopen
     os.environ.update(env)
     dg.urlopen = fake_urlopen
@@ -696,6 +696,52 @@ def test_install_probe_row_is_marked_but_never_digested():
     with_fake_convex(run, lambda req: {"rows": rows})
     got = json.loads(out.getvalue())
     assert got["event_count"] == 0 and got["buckets"] == [] and got["row_ids"] == ["p"], got
+
+
+def fetch_day(days_ago: int, home: str, force: bool = False):
+    date = (datetime.now(common.timezone.utc) - timedelta(days=days_ago)).strftime("%Y-%m-%d")
+    out, err, codes = io.StringIO(), io.StringIO(), []
+
+    def run():
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            codes.append(dg.cmd_fetch(type("A", (), {"date": date, "include_today": False, "force": force})))
+
+    with open(os.path.join(home, "config.yaml"), "w", encoding="utf-8") as f:
+        f.write(f"notes_repo: '{home}'\n")
+    with_fake_convex(run, lambda req: {"rows": [], "retentionDays": None}, PULSE_HOME=home, PULSE_TZ="UTC",
+                     NOTES_REPO="", PULSE_VAULT_SUBFOLDER="")
+    return date, codes[0], out.getvalue(), err.getvalue()
+
+
+def test_fetch_refuses_to_rebuild_an_old_day_that_has_a_note():
+    home = tempfile.mkdtemp()
+    old, code, out, _ = fetch_day(30, home)
+    assert code == 0 and json.loads(out)["date"] == old
+    recent, _, _, _ = fetch_day(29, home)
+    for date in (old, recent):
+        folder = os.path.join(home, "Pulse", "Daily", date[:7])
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, f"{date}.md"), "w", encoding="utf-8") as f:
+            f.write(GOOD)
+    _, code, out, err = fetch_day(30, home)
+    assert code == 2 and not out, (code, out)
+    assert "--force" in json.loads(err)["error"] and json.loads(err)["date"] == old, err
+    assert fetch_day(30, home, force=True)[1] == 0
+    assert fetch_day(29, home)[1] == 0
+    assert fetch_day(31, home)[1] == 0
+
+
+def test_a_day_is_old_30_days_after_it_started_whatever_the_clocks_did():
+    class SpringForward(tzinfo):
+        def utcoffset(self, moment):
+            return timedelta(hours=2 if moment.replace(tzinfo=None) >= datetime(2026, 3, 29, 2) else 1)
+
+        def dst(self, moment):
+            return self.utcoffset(moment) - timedelta(hours=1)
+
+    zone = SpringForward()
+    assert not dg.rows_may_be_deleted("2026-03-10", datetime(2026, 4, 9, 0, 59, tzinfo=zone))
+    assert dg.rows_may_be_deleted("2026-03-10", datetime(2026, 4, 9, 1, 0, tzinfo=zone))
 
 
 def test_mark_processed_batches_by_500():

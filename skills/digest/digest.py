@@ -43,6 +43,7 @@ TRIVIAL_PROMPTS = {
     "go ahead", "continue", "next", "done", "good", "perfect",
 }
 MARK_BATCH = 500
+ROWS_ARE_KEPT_DAYS = 30
 LINK_RE = re.compile(r"\[\[([^\]\|#]+)")
 SKIP_DIRS = {".git", ".obsidian", "node_modules", "__pycache__", ".trash"}
 
@@ -70,6 +71,11 @@ def is_noise(prompt: str) -> bool:
 def defer_today(date: str, now: datetime, include_today: bool) -> bool:
     """Before noon the day has barely started; leave its rows for the next run."""
     return not include_today and date == now.strftime("%Y-%m-%d") and now.hour < 12
+
+
+def rows_may_be_deleted(date: str, now: datetime) -> bool:
+    started = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=now.tzinfo)
+    return now.timestamp() - started.timestamp() >= ROWS_ARE_KEPT_DAYS * 24 * 60 * 60
 
 
 def cmd_fetch(args) -> int:
@@ -117,6 +123,13 @@ def cmd_fetch(args) -> int:
              "response": e["response"], "id": e["id"]})
 
     note_dir = os.path.join(notes_repo, vault_subfolder, date[:7]) if notes_repo else ""
+    note_path = os.path.join(note_dir, f"{date}.md") if notes_repo else ""
+    if os.path.isfile(note_path) and rows_may_be_deleted(date, datetime.now(tz)) and not args.force:
+        print(json.dumps({"error": f"a note for {date} already exists and that day started {ROWS_ARE_KEPT_DAYS} or "
+                                   "more days ago, so the backend may have deleted some of its rows and a rebuilt "
+                                   "note could lose work. Nothing was changed. To rebuild it anyway, add --force.",
+                          "date": date}), file=sys.stderr)
+        return 2
     out = {
         "date": date,
         "timezone": cfg_get(cfg, "timezone", "PULSE_TZ", "UTC"),
@@ -125,7 +138,7 @@ def cmd_fetch(args) -> int:
         "projects_dir": os.path.join(notes_repo, projects_subfolder) if notes_repo else "",
         "hub_prefix": hub_prefix,
         "index_name": index_name,
-        "note_path": os.path.join(note_dir, f"{date}.md") if notes_repo else "",
+        "note_path": note_path,
         "event_count": len(events),
         "new_row_count": len(new_ids),
         "deferred_today": deferred,
@@ -532,6 +545,8 @@ def main() -> int:
     f.add_argument("--date", default="yesterday")
     f.add_argument("--include-today", action="store_true",
                    help="digest today even before noon (by default those rows wait)")
+    f.add_argument("--force", action="store_true",
+                   help="rebuild a note whose day started 30 or more days ago (some of its rows may be deleted)")
     f.set_defaults(fn=cmd_fetch)
 
     r = sub.add_parser("render-block", help="render one Work-log project block")
