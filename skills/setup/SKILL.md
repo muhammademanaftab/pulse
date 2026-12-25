@@ -37,9 +37,10 @@ Run everything from the repo root. Do the phases in order.
 
    When they say it finished, re-run the script from step 1.
 
-3. When it finishes (creds written, hook installed, probe verified), tell them: capture
+3. When it finishes (creds written, hooks installed, probe verified), tell them: capture
    is live, every Claude Code turn now records to their Convex, silent, logs at
-   `~/.pulse/capture.log`.
+   `~/.pulse/capture.log`. If it printed that turns ending in an API error won't be
+   recorded, pass that on: updating Claude Code and re-running the script adds them.
 
 ## Phase 2: Daily notes
 

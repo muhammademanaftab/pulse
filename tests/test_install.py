@@ -22,7 +22,7 @@ spec.loader.exec_module(setup)
 
 
 @contextlib.contextmanager
-def installation():
+def installation(version=(2, 1, 78)):
     with tempfile.TemporaryDirectory() as root:
         root = Path(root)
         claude = root / "a b" / ".claude"
@@ -33,7 +33,8 @@ def installation():
                             LEGACY_HOOK=str(claude / "hooks" / "pulse-capture.py"),
                             SETTINGS=str(claude / "settings.json"),
                             PULSE_HOME=str(pulse), ENV_FILE=str(pulse / ".env"),
-                            CONFIG_FILE=str(pulse / "config.yaml")):
+                            CONFIG_FILE=str(pulse / "config.yaml"),
+                            claude_version=lambda: version):
             yield root
 
 
@@ -56,9 +57,17 @@ def install_hook():
     return out.getvalue()
 
 
-def stop_commands():
-    settings = json.loads(Path(setup.SETTINGS).read_text(encoding="utf-8"))
-    return [h["command"] for group in settings["hooks"]["Stop"] for h in group["hooks"]]
+def read_settings():
+    return json.loads(Path(setup.SETTINGS).read_text(encoding="utf-8"))
+
+
+def commands(event):
+    return [h["command"] for group in read_settings()["hooks"][event] for h in group["hooks"]]
+
+
+def our_group(command=None):
+    return {"matcher": "", "hooks": [
+        {"type": "command", "command": command or setup.HOOK_COMMAND, "timeout": 30}]}
 
 
 def test_hook_command_names_the_shared_copy_and_the_source():
@@ -72,12 +81,11 @@ def test_install_hook_on_a_fresh_machine_and_again():
     with installation():
         install_hook()
         assert Path(setup.HOOK_DEST).is_file()
-        assert stop_commands() == [setup.HOOK_COMMAND]
+        assert read_settings() == {"hooks": {"Stop": [our_group()], "StopFailure": [our_group()]}}
         assert not Path(setup.LEGACY_HOOK).exists()
         before = Path(setup.SETTINGS).read_bytes()
         assert "no change" in install_hook()
         assert Path(setup.SETTINGS).read_bytes() == before
-        assert stop_commands() == [setup.HOOK_COMMAND]
 
 
 def test_install_hook_upgrades_an_older_install_and_keeps_its_copy_working():
@@ -92,7 +100,8 @@ def test_install_hook_upgrades_an_older_install_and_keeps_its_copy_working():
             neighbor = Path(setup.LEGACY_HOOK).parent / "other.py"
             write(neighbor, "keep this")
             install_hook()
-            assert stop_commands() == [setup.HOOK_COMMAND, "notify"]
+            assert commands("Stop") == [setup.HOOK_COMMAND, "notify"]
+            assert commands("StopFailure") == [setup.HOOK_COMMAND]
             script = (REPO / "skills" / "setup" / "capture.py").read_bytes()
             assert Path(setup.HOOK_DEST).read_bytes() == script
             assert Path(setup.LEGACY_HOOK).read_bytes() == script
@@ -100,6 +109,90 @@ def test_install_hook_upgrades_an_older_install_and_keeps_its_copy_working():
             assert Path(setup.SETTINGS + ".bak").read_text(encoding="utf-8") == original
             settings = json.loads(Path(setup.SETTINGS).read_text(encoding="utf-8"))
             assert settings["theme"] == "dark" and settings["hooks"]["Stop"][0]["hooks"][1] == other
+
+
+def test_upgrade_adds_stop_failure_and_changes_nothing_else():
+    for version in ((2, 1, 78), (2, 2, 0), (3, 0, 0)):
+        with installation(version):
+            ours = {"type": "command", "command": setup.HOOK_COMMAND, "timeout": 95}
+            other = {"type": "command", "command": "notify"}
+            theirs = {"matcher": "rate_limit", "hooks": [{"type": "command", "command": "alert"}]}
+            settings = {"zeta": 1, "hooks": {
+                "Stop": [{"matcher": "mine", "hooks": [other, ours]}],
+                "StopFailure": [theirs],
+                "PreToolUse": [{"matcher": "Bash", "hooks": [other]}]}, "alpha": "\u00e9"}
+            write(setup.SETTINGS, json.dumps(settings))
+            out = install_hook()
+            assert "added the StopFailure hook" in out and "added the Stop hook" not in out, out
+            settings["hooks"]["StopFailure"].append(our_group())
+            assert json.dumps(read_settings()) == json.dumps(settings)
+            before = Path(setup.SETTINGS).read_bytes()
+            backup = Path(setup.SETTINGS + ".bak").read_bytes()
+            assert "no change" in install_hook()
+            assert Path(setup.SETTINGS).read_bytes() == before
+            assert Path(setup.SETTINGS + ".bak").read_bytes() == backup
+
+
+def test_stop_failure_is_not_added_for_an_old_or_unknown_version():
+    for version, reason in (((2, 1, 77), "older than 2.1.78"), ((2, 0, 99), "older than 2.1.78"),
+                            (None, "could not tell")):
+        with installation(version):
+            out = install_hook()
+            assert read_settings() == {"hooks": {"Stop": [our_group()]}}
+            assert reason in out and "API error" in out and "run this again" in out, out
+            before = Path(setup.SETTINGS).read_bytes()
+            assert "no change" in install_hook()
+            assert Path(setup.SETTINGS).read_bytes() == before
+
+
+def test_old_version_drops_our_stop_failure_entry():
+    theirs = {"matcher": "", "hooks": [{"type": "command", "command": "alert"}]}
+    for before, after in (([our_group()], None), ([theirs, our_group()], [theirs])):
+        with installation((2, 1, 77)):
+            write(setup.SETTINGS, json.dumps(
+                {"hooks": {"Stop": [our_group()], "StopFailure": before}, "theme": "dark"}))
+            assert "removed the StopFailure hook" in install_hook()
+            expected = {"Stop": [our_group()], **({"StopFailure": after} if after else {})}
+            assert read_settings() == {"hooks": expected, "theme": "dark"}
+            assert "no change" in install_hook()
+
+
+def test_unknown_version_leaves_our_stop_failure_entry():
+    with installation(None):
+        original = json.dumps({"hooks": {"Stop": [our_group()], "StopFailure": [our_group()]}})
+        write(setup.SETTINGS, original)
+        out = install_hook()
+        assert "no change" in out and "API error" not in out, out
+        assert Path(setup.SETTINGS).read_text(encoding="utf-8") == original
+
+
+def test_install_invalid_settings_writes_nothing():
+    for original in ("not JSON", "[]", '{"hooks": []}', '{"hooks": {"Stop": {}}}',
+                     '{"hooks": {"StopFailure": {}}}', '{"hooks": {"Stop": [], "StopFailure": null}}'):
+        with installation():
+            write(setup.SETTINGS, original)
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    install_hook()
+                except SystemExit as error:
+                    assert error.code == 1, error.code
+                else:
+                    raise AssertionError("invalid settings must stop install")
+            assert "fix or move it, then re-run" in err.getvalue(), err.getvalue()
+            assert Path(setup.SETTINGS).read_text(encoding="utf-8") == original
+            assert not Path(setup.PULSE_HOME).exists()
+            assert not Path(setup.SETTINGS + ".bak").exists()
+
+
+def test_claude_version_reads_only_a_clear_answer():
+    for result, expected in (((0, "2.1.78 (Claude Code)", ""), (2, 1, 78)),
+                             ((0, "a notice\n2.1.335 (Claude Code)", ""), (2, 1, 335)),
+                             ((0, "node 20.1.3", ""), None), ((0, "", ""), None),
+                             ((1, "2.1.78 (Claude Code)", ""), None),
+                             ((124, "", "timed out"), None), (FileNotFoundError(), None),
+                             (PermissionError(), None)):
+        with patch.object(setup, "run", side_effect=[result]):
+            assert setup.claude_version() == expected, result
 
 
 def test_login_instructions_give_one_command_that_picks_a_project():
@@ -148,6 +241,26 @@ def test_uninstall_preserves_other_hooks_and_backs_up_settings():
             assert "nothing to remove" not in out, out
 
 
+def test_uninstall_removes_our_entry_from_every_event():
+    theirs = {"matcher": "", "hooks": [{"type": "command", "command": "alert"}]}
+    with installation():
+        write(setup.SETTINGS, json.dumps({"hooks": {
+            "Stop": [our_group()], "StopFailure": [our_group()], "Interrupt": [our_group()],
+            "SessionEnd": [theirs, our_group("python3 ~/.claude/hooks/pulse-capture.py || true")]}}))
+        out = uninstall()
+        assert read_settings() == {"hooks": {"Stop": [], "SessionEnd": [theirs]}}
+        assert "Stop, StopFailure, Interrupt, SessionEnd" in out, out
+        assert "nothing to remove" in uninstall()
+
+
+def test_uninstall_after_install_leaves_only_what_was_there():
+    with installation():
+        write(setup.SETTINGS, json.dumps({"theme": "dark", "hooks": {"Stop": []}}))
+        install_hook()
+        uninstall()
+        assert read_settings() == {"theme": "dark", "hooks": {"Stop": []}}
+
+
 def test_uninstall_removes_installed_files_and_keeps_user_data():
     with installation() as root:
         recall = Path(setup.CLAUDE_DIR) / "skills" / "pulse-recall"
@@ -193,7 +306,8 @@ def test_uninstall_without_an_installation_creates_nothing():
 
 def test_uninstall_without_pulse_preserves_settings_bytes():
     for settings in ({"theme": "dark"}, {"hooks": {}}, {"hooks": {"Stop": []}},
-                     {"hooks": {"Stop": ["unknown", {"hooks": "unknown"}, {"hooks": []}]}}):
+                     {"hooks": {"Stop": ["unknown", {"hooks": "unknown"}, {"hooks": []}]}},
+                     {"hooks": {"StopFailure": [], "SessionStart": "unknown"}}):
         with installation():
             original = json.dumps(settings, indent=4) + "\n"
             write(setup.SETTINGS, original)
@@ -203,7 +317,8 @@ def test_uninstall_without_pulse_preserves_settings_bytes():
 
 
 def test_uninstall_invalid_settings_leaves_installation_intact():
-    for original in ("not JSON", "[]", '{"hooks": []}', '{"hooks": {"Stop": {}}}'):
+    for original in ("not JSON", "[]", '{"hooks": []}', '{"hooks": {"Stop": {}}}',
+                     '{"hooks": {"StopFailure": {}}}'):
         with installation():
             write(setup.SETTINGS, original)
             write(setup.HOOK_DEST, "synthetic capture script")
