@@ -132,6 +132,25 @@ python3 skills/setup/install.py recall                                # /pulse-r
 
 After setup, capture is on and every session is recorded.
 
+## Upgrade
+
+From your clone, run:
+
+```
+git pull
+python3 skills/setup/install.py
+python3 skills/setup/install.py recall   # only if you use /pulse-recall
+```
+
+If you use the cloud routines, open each one on claude.ai and replace its instructions
+with the new block from [routines/](routines/) (`digest.md`, `synth.md`, `posts.md`).
+Until you do, they keep working as before.
+
+If your digest runs late in the evening, also move its trigger to early morning (for
+example 4:07 AM), so each day's note is ready the next morning. Keep the weekly synth on
+Monday, a few hours after the digest. See
+[Trigger times](routines/README.md#trigger-times).
+
 ## Uninstall
 
 From this clone, run:
@@ -140,12 +159,12 @@ From this clone, run:
 python3 skills/setup/install.py uninstall
 ```
 
-This removes Pulse's Stop hook, the installed capture script and `/pulse-recall`.
+This removes Pulse's hooks, the installed capture script and `/pulse-recall`.
 Other hooks are kept, and settings are backed up to `~/.claude/settings.json.bak`
 before any Pulse entries are removed. Running it again prints `nothing to remove`.
 
-Your credentials, config and logs in `~/.pulse/`, your Convex deployment and your
-notes repo are kept. To remove that data too, delete the local folders manually
+Your credentials, config, logs and any unsent turns in `~/.pulse/`, your Convex
+deployment and your notes repo are kept. To remove that data too, delete the local folders manually
 and delete the deployment in the Convex dashboard. Disable any cloud routines
 you configured separately.
 
