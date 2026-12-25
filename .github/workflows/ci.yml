@@ -188,6 +188,23 @@ jobs:
           printf -- '---\nx: 1\n---\n\n# Week\n\n## What you worked on\n\n- **Authentication** (2 days): x\n\n## Sources\n\nx\n' > /tmp/wk3.md
           if python3 skills/synth/synth.py coverage --buckets /tmp/bkts2.json --weekly-note /tmp/wk3.md; then echo "coverage should have failed (Auth is only a substring of Authentication)"; exit 1; fi
 
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install pinned dependencies
+        run: npm ci
+
+      - name: Type-check and test the HTTP API without a deployment
+        run: npm test
+
   secrets:
     runs-on: ubuntu-latest
     steps:

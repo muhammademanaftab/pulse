@@ -1,0 +1,170 @@
+import { convexTest } from "convex-test";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import schema from "../convex/schema";
+
+const modules = import.meta.glob("../convex/**/*.*s");
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DAY_START = Date.parse("2026-06-02T00:00:00Z");
+const DAY_END = DAY_START + DAY_MS;
+const TOKEN = "test-token";
+
+const setup = () => convexTest({ schema, modules });
+type Backend = ReturnType<typeof setup>;
+
+beforeEach(() => {
+  vi.stubEnv("INGEST_TOKEN", TOKEN);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+const turn = (fields: object = {}) => ({
+  username: "dev",
+  timestamp: "2026-06-02T10:00:00.123456+00:00",
+  event_id: "turn-1",
+  message: "fix the bug",
+  response: "fixed",
+  project: "demo",
+  project_path: "/work/demo",
+  session_id: "session-1",
+  model: "claude-test",
+  source: "claude-code",
+  ...fields,
+});
+
+async function send(t: Backend, path: string, init: RequestInit = {}, token = TOKEN) {
+  const response = await t.fetch(path, {
+    ...init,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+  });
+  expect(response.headers.get("Content-Type")).toBe("application/json");
+  return { status: response.status, body: await response.json() };
+}
+
+const postRaw = (t: Backend, path: string, body: string) =>
+  send(t, path, { method: "POST", body });
+
+const post = (t: Backend, path: string, body: unknown) =>
+  postRaw(t, path, JSON.stringify(body));
+
+async function ingest(t: Backend, fields: object = {}): Promise<string> {
+  const { status, body } = await post(t, "/ingest", turn(fields));
+  expect({ status, ok: body.ok }).toEqual({ status: 200, ok: true });
+  return body.id;
+}
+
+async function list(t: Backend, path: string, start = DAY_START, end = DAY_END) {
+  const { status, body } = await send(t, `${path}?startTs=${start}&endTs=${end}`);
+  expect(status).toBe(200);
+  return body.rows;
+}
+
+const stored = (t: Backend) => t.run((ctx) => ctx.db.query("prompts").collect());
+
+test("every route refuses a missing or wrong token", async () => {
+  const t = setup();
+  for (const [path, method] of [
+    ["/ingest", "POST"],
+    ["/mark-processed", "POST"],
+    ["/all", "GET"],
+    ["/unprocessed", "GET"],
+  ]) {
+    const init = method === "POST" ? { method, body: "{}" } : { method };
+    expect(await send(t, path, init, "wrong")).toEqual({
+      status: 401,
+      body: { error: "unauthorized" },
+    });
+    expect((await t.fetch(path, init)).status).toBe(401);
+  }
+  vi.stubEnv("INGEST_TOKEN", "");
+  expect((await send(t, "/all", {}, "")).status).toBe(401);
+});
+
+test("ingest stores what capture.py sends", async () => {
+  const t = setup();
+  const id = await ingest(t);
+  expect(await stored(t)).toEqual([
+    {
+      _id: id,
+      _creationTime: expect.any(Number),
+      username: "dev",
+      eventId: "turn-1",
+      message: "fix the bug",
+      response: "fixed",
+      timestamp: "2026-06-02T10:00:00.123456+00:00",
+      ts: Date.parse("2026-06-02T10:00:00.123Z"),
+      project: "demo",
+      projectPath: "/work/demo",
+      sessionId: "session-1",
+      model: "claude-test",
+      source: "claude-code",
+      processed: false,
+    },
+  ]);
+});
+
+test("ingest stores what the install.py probe sends", async () => {
+  const t = setup();
+  const before = Date.now();
+  const probe = {
+    message: "pulse install verification probe",
+    event_id: "pulse-install-verify",
+    project: "pulse-install",
+    projectPath: "/",
+    sessionId: "install-verify",
+  };
+  const first = await post(t, "/ingest", probe);
+  expect(first.status).toBe(200);
+  expect(await post(t, "/ingest", probe)).toEqual(first);
+  const [row, ...others] = await stored(t);
+  expect(others).toEqual([]);
+  expect(row).toMatchObject({
+    eventId: "pulse-install-verify",
+    projectPath: "/",
+    sessionId: "install-verify",
+  });
+  expect(row.ts).toBeGreaterThanOrEqual(before);
+});
+
+test("ingest refuses malformed JSON, no message and oversized turns", async () => {
+  const t = setup();
+  expect((await postRaw(t, "/ingest", "{")).status).toBe(400);
+  expect((await post(t, "/ingest", turn({ message: "" }))).status).toBe(400);
+  expect((await post(t, "/ingest", turn({ response: "x".repeat(900_001) }))).status).toBe(413);
+  expect(await stored(t)).toEqual([]);
+});
+
+test("all returns the whole range and unprocessed only what is not marked", async () => {
+  const t = setup();
+  const first = await ingest(t, { event_id: "a", timestamp: "2026-06-02T00:00:00Z" });
+  const second = await ingest(t, { event_id: "b", timestamp: "2026-06-02T23:59:59Z" });
+  await ingest(t, { event_id: "c", timestamp: "2026-06-03T00:00:00Z" });
+
+  const marked = await post(t, "/mark-processed", { ids: [first] });
+  expect(marked).toMatchObject({ status: 200, body: { ok: true, count: 1 } });
+
+  const ids = (rows: { _id: string }[]) => rows.map((row) => row._id);
+  expect(ids(await list(t, "/all"))).toEqual([first, second]);
+  expect(ids(await list(t, "/unprocessed"))).toEqual([second]);
+  expect((await list(t, "/all"))[0].processedAt).toEqual(expect.any(Number));
+});
+
+test("ranges must be ordered and at most 35 days", async () => {
+  const t = setup();
+  for (const path of ["/all", "/unprocessed"]) {
+    const status = async (query: string) => (await send(t, `${path}?${query}`)).status;
+    expect(await status(`startTs=${DAY_START}&endTs=${DAY_START + 35 * DAY_MS}`)).toBe(200);
+    expect(await status(`startTs=${DAY_START}&endTs=${DAY_START + 35 * DAY_MS + 1}`)).toBe(400);
+    expect(await status(`startTs=${DAY_END}&endTs=${DAY_START}`)).toBe(400);
+    expect(await status(`startTs=abc&endTs=${DAY_END}`)).toBe(400);
+  }
+});
+
+test("mark-processed refuses a body without ids and more than 500 ids", async () => {
+  const t = setup();
+  expect((await postRaw(t, "/mark-processed", "{")).status).toBe(400);
+  expect((await post(t, "/mark-processed", {})).status).toBe(400);
+  const id = await ingest(t);
+  expect((await post(t, "/mark-processed", { ids: Array(501).fill(id) })).status).toBe(400);
+});
