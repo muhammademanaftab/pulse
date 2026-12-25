@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Pulse capture hook (L0).
 
-Runs when a coding tool finishes a turn (for Claude Code, as a `Stop` hook) and
-POSTs one event to the user's Convex deployment at `{CONVEX_URL}/ingest`.
+Runs when a coding tool finishes a turn (for Claude Code, as a `Stop` hook, or a
+`StopFailure` hook when an API error ended the turn) and POSTs one event to the
+user's Convex deployment at `{CONVEX_URL}/ingest`.
 
 It has two parts. An adapter knows one tool: it reads that tool's hook input and
 returns the turn (prompt, response, model, session_id). The core knows no tool:
@@ -43,6 +44,7 @@ LOG_FILE = os.path.expanduser("~/.pulse/capture.log")
 MAX_LOG_BYTES = 5 * 1024 * 1024
 MAX_FIELD_CHARS = 100_000
 DEFAULT_SOURCE = "claude-code"
+SYNTHETIC_MODEL = "<synthetic>"
 
 FILTERED_TOOL_FIELDS = {"content", "old_string", "new_string", "new_source"}
 COMMAND_NAME_RE = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>")
@@ -285,6 +287,15 @@ def extract_user_text(entry: dict) -> str | None:
     return None
 
 
+def extract_queued_text(entry: dict) -> str | None:
+    queued = entry.get("attachment")
+    if not isinstance(queued, dict) or queued.get("type") != "queued_command" \
+            or queued.get("commandMode") != "prompt":
+        return None
+    return extract_user_text({"isMeta": queued.get("isMeta"),
+                              "message": {"content": queued.get("prompt")}})
+
+
 def drop_filtered(value):
     if isinstance(value, dict):
         return {k: drop_filtered(v) for k, v in value.items() if k not in FILTERED_TOOL_FIELDS}
@@ -296,8 +307,6 @@ def drop_filtered(value):
 def render_assistant(parsed: list[dict], start: int) -> tuple[str, str | None]:
     parts: list[str] = []
     model: str | None = None
-    enqueue_count = 0
-    task_noti_count = 0
     last_was_task_noti = False
 
     for i in range(start + 1, len(parsed)):
@@ -305,7 +314,7 @@ def render_assistant(parsed: list[dict], start: int) -> tuple[str, str | None]:
         et = entry.get("type", "")
         if et == "assistant":
             last_was_task_noti = False
-            if model is None:
+            if model is None and message_of(entry).get("model") != SYNTHETIC_MODEL:
                 model = message_of(entry).get("model")
             for b in message_of(entry).get("content") or []:
                 if not isinstance(b, dict):
@@ -324,15 +333,10 @@ def render_assistant(parsed: list[dict], start: int) -> tuple[str, str | None]:
                         if kept:
                             parts.append(", ".join(kept))
                     parts.append("</tool_use>\n")
-        elif et == "queue-operation" and entry.get("operation") == "enqueue":
-            enqueue_count += 1
         elif et == "user" or "permissionMode" in entry:
             if "<task-notification>" in content_text(message_of(entry).get("content")):
-                task_noti_count += 1
                 last_was_task_noti = True
 
-    if enqueue_count and enqueue_count != task_noti_count:
-        return "", None
     if last_was_task_noti:
         return "", None
     return "\n".join(parts).strip(), model or "claude-code"
@@ -372,7 +376,8 @@ def extract_from_transcript(path: str) -> tuple[str | None, str | None, str | No
     response, model = render_assistant(parsed, last_user_idx)
     if not response and (model is None or last_user_text.startswith("/")):
         return None, None, None
-    return last_user_text, response, model
+    queued = [text for entry in parsed[last_user_idx + 1:] if (text := extract_queued_text(entry))]
+    return "\n\n".join([last_user_text, *queued]), response, model
 
 
 def post_event(url: str, token: str, payload: dict) -> None:

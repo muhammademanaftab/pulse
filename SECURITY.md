@@ -6,10 +6,12 @@ explains what is stored, how it is protected, and the limits of that protection.
 
 ## What gets captured
 
-The capture hook (`skills/setup/capture.py`) runs as a Claude Code `Stop` hook. For
-each turn it stores, in your Convex deployment:
+The capture hook (`skills/setup/capture.py`) runs as a Claude Code `Stop` hook, and as
+a `StopFailure` hook for turns that end in an API error. For each turn it stores, in
+your Convex deployment:
 
-- your prompt text and the assistant response (including thinking blocks)
+- your prompt text, including messages you send while Claude is working, and the
+  assistant response (including thinking blocks and the text of an API error)
 - tool calls and their inputs, with `content`, `old_string`, `new_string` and
   `new_source` dropped at any depth, so the bodies of file writes and edits are not
   sent. Shell commands are sent as written, so a command that writes a file inline

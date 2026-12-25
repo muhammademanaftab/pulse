@@ -10,16 +10,22 @@ Claude Code's transcript shape) and the redaction / truncation pass.
 """
 from __future__ import annotations
 
+import atexit
 import importlib.util
 import io
 import json
 import ntpath
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
+
+FAKE_HOME = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, FAKE_HOME, ignore_errors=True)
+os.environ.update(HOME=FAKE_HOME, USERPROFILE=FAKE_HOME)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location(
@@ -100,15 +106,117 @@ def test_thinking_captured():
     assert "<thinking>" in response and "let me reason" in response, response
 
 
-def test_skips_pending_background_work():
-    path = write_transcript([
+def queue(operation, content=None) -> dict:
+    return {"type": "queue-operation", "operation": operation, "content": content}
+
+
+def queued(prompt, mode="prompt", **extra) -> dict:
+    return {"type": "attachment", "attachment": {
+        "type": "queued_command", "commandMode": mode, "prompt": prompt, **extra}}
+
+
+def tool_result(text) -> dict:
+    return user([{"type": "tool_result", "content": text}])
+
+
+def text(value) -> dict:
+    return {"type": "text", "text": value}
+
+
+NOTIFICATION = "<task-notification>\n<task-id>t1</task-id>\n</task-notification>"
+
+
+def extract(entries):
+    path = write_transcript(entries)
+    try:
+        return cap.extract_from_transcript(path)
+    finally:
+        os.unlink(path)
+
+
+def test_turn_with_a_task_still_running_is_captured():
+    prompt, response, model = extract([
         user("kick off background work"),
-        {"type": "queue-operation", "operation": "enqueue"},
-        assistant([{"type": "text", "text": "started"}]),
+        queue("enqueue", "something else"),
+        assistant([text("started")]),
     ])
-    prompt, response, model = cap.extract_from_transcript(path)
-    os.unlink(path)
-    assert prompt is None and response is None and model is None, (prompt, response, model)
+    assert (prompt, response, model) == ("kick off background work", "started", "claude-test")
+
+
+def test_message_queued_during_a_tool_call_joins_the_prompt():
+    prompt, response, _ = extract([
+        user("continue"),
+        assistant([text("working"), {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]),
+        queue("enqueue", "also fix the login page"),
+        tool_result("ok"),
+        queued("also fix the login page"),
+        queue("remove", "also fix the login page"),
+        assistant([text("still working")]),
+        queued([text("and the footer"), {"type": "image", "source": {}}]),
+        assistant([text("both done")]),
+    ])
+    assert prompt == "continue\n\nalso fix the login page\n\nand the footer", prompt
+    assert "both done" in response and "login page" not in response, response
+
+
+def test_queued_text_the_user_did_not_type_is_not_stored():
+    prompt, response, _ = extract([
+        user("run it in the background"),
+        assistant([text("working")]),
+        queue("enqueue", NOTIFICATION),
+        queued(NOTIFICATION, mode="task-notification"),
+        queued(NOTIFICATION),
+        queued("injected by a hook", isMeta=True),
+        {"type": "attachment", "attachment": {"type": "file", "prompt": "a file"}},
+        {"type": "attachment"},
+        assistant([text("all done")]),
+    ])
+    assert prompt == "run it in the background", prompt
+    assert "all done" in response and "task-notification" not in response, response
+
+
+def test_message_queued_during_the_final_answer_is_its_own_turn():
+    first = [user("one"), queue("enqueue", "two"), assistant([text("answer one")])]
+    assert extract(first)[:2] == ("one", "answer one")
+    second = first + [queue("dequeue"), user("two"), assistant([text("answer two")])]
+    assert extract(second)[:2] == ("two", "answer two")
+
+
+def test_unanswered_task_notification_is_skipped_until_it_is_answered():
+    entries = [
+        user("run it in the background"),
+        assistant([text("started")]),
+        queue("enqueue", NOTIFICATION),
+        queue("dequeue"),
+        user(NOTIFICATION),
+    ]
+    assert extract(entries) == (None, None, None)
+    prompt, response, _ = extract(entries + [assistant([text("finished")])])
+    assert prompt == "run it in the background", prompt
+    assert "started" in response and "finished" in response, response
+
+
+API_ERROR = {"type": "assistant", "isApiErrorMessage": True, "message": {
+    "model": "<synthetic>", "content": [{"type": "text", "text": "API Error: 529 overloaded"}]}}
+
+
+def test_failed_turn_keeps_the_prompt_the_partial_work_and_the_real_model():
+    partial = assistant([text("half of the work")], model="claude-real")
+    for entries in ([partial, API_ERROR], [API_ERROR, partial]):
+        prompt, response, model = extract([user("fix the bug")] + entries)
+        assert prompt == "fix the bug", prompt
+        assert "half of the work" in response and "529 overloaded" in response, response
+        assert model == "claude-real", model
+
+
+def test_turn_that_failed_before_any_answer_keeps_the_prompt():
+    for typed in ("fix the bug", "<command-name>/review</command-name>"):
+        prompt, response, model = extract([
+            user("earlier"), assistant([text("earlier answer")]), user(typed), API_ERROR])
+        assert prompt in ("fix the bug", "/review"), prompt
+        assert response == "API Error: 529 overloaded", response
+        assert model == "claude-code", model
+    assert extract([user("fix the bug")])[:2] == ("fix the bug", "")
 
 
 def test_non_ascii_transcript_on_non_utf8_locale():
