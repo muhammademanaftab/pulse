@@ -168,3 +168,101 @@ test("mark-processed refuses a body without ids and more than 500 ids", async ()
   const id = await ingest(t);
   expect((await post(t, "/mark-processed", { ids: Array(501).fill(id) })).status).toBe(400);
 });
+
+test("a body that is not a JSON object is a 400", async () => {
+  const t = setup();
+  for (const path of ["/ingest", "/mark-processed"]) {
+    for (const body of ["{", "null", "[]", "3", '"text"']) {
+      expect(await postRaw(t, path, body)).toEqual({
+        status: 400,
+        body: { error: "body must be a JSON object" },
+      });
+    }
+  }
+});
+
+test("ingest refuses a turn it cannot store under the right day", async () => {
+  const t = setup();
+  for (const message of [undefined, null, 3, {}, ""]) {
+    expect(await post(t, "/ingest", turn({ message }))).toEqual({
+      status: 400,
+      body: { error: "message must be a non-empty string" },
+    });
+  }
+  for (const timestamp of ["yesterday-ish", "", 3, {}]) {
+    expect(await post(t, "/ingest", turn({ timestamp }))).toEqual({
+      status: 400,
+      body: { error: "timestamp must be an ISO 8601 string" },
+    });
+  }
+  expect(await stored(t)).toEqual([]);
+});
+
+test("ingest keeps a turn and drops optional fields of the wrong type", async () => {
+  const t = setup();
+  const bad = [3, {}, [], true, null];
+  for (const [i, value] of bad.entries()) {
+    await ingest(t, {
+      event_id: `bad-${i}`,
+      username: value,
+      response: value,
+      project: value,
+      project_path: value,
+      session_id: value,
+      model: value,
+      source: value,
+    });
+  }
+  await ingest(t, { event_id: 3, timestamp: null });
+  const rows = await stored(t);
+  expect(rows).toHaveLength(bad.length + 1);
+  for (const row of rows.slice(0, bad.length)) {
+    expect(row).toMatchObject({ project: "unknown", projectPath: "", sessionId: "" });
+    for (const field of ["username", "response", "model", "source"]) {
+      expect(row).not.toHaveProperty(field);
+    }
+  }
+  expect(rows[bad.length]).not.toHaveProperty("eventId");
+  expect(rows[bad.length].ts).toBe(Date.parse(rows[bad.length].timestamp));
+});
+
+test("ingest replaces half an emoji, which Convex strings cannot hold", async () => {
+  const t = setup();
+  await ingest(t, { message: "cut \ud83d", response: "whole \u{1f600}", source: "x".repeat(63) + "\u{1f600}" });
+  expect((await stored(t))[0]).toMatchObject({
+    message: "cut \ufffd",
+    response: "whole \u{1f600}",
+    source: "x".repeat(63) + "\ufffd",
+  });
+});
+
+test("the size limit counts every field", async () => {
+  const t = setup();
+  expect((await post(t, "/ingest", turn({ project_path: "x".repeat(900_001) }))).status).toBe(413);
+  await ingest(t, { message: "\u{1f600}".repeat(100_000), response: "\u{1f600}".repeat(100_000) });
+});
+
+test("ranges need both ends", async () => {
+  const t = setup();
+  for (const path of ["/all", "/unprocessed"]) {
+    for (const query of ["", `?startTs=${DAY_START}`, `?endTs=${DAY_END}`, "?startTs=&endTs=5"]) {
+      expect(await send(t, path + query)).toEqual({
+        status: 400,
+        body: { error: "startTs and endTs (ms) required, endTs > startTs" },
+      });
+    }
+  }
+});
+
+test("mark-processed refuses invalid ids and marks nothing", async () => {
+  const t = setup();
+  const id = await ingest(t);
+  for (const invalid of ["nope", "", 3, null, {}]) {
+    expect(await post(t, "/mark-processed", { ids: [id, invalid] })).toEqual({
+      status: 400,
+      body: { error: "ids must be an array of row ids" },
+    });
+  }
+  expect((await post(t, "/mark-processed", { ids: id })).status).toBe(400);
+  expect(await list(t, "/unprocessed")).toHaveLength(1);
+});

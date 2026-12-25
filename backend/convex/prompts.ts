@@ -55,8 +55,10 @@ export const listInRange = internalQuery({
 });
 
 export const markProcessed = internalMutation({
-  args: { ids: v.array(v.id("prompts")) },
-  handler: async (ctx, { ids }) => {
+  args: { ids: v.array(v.string()) },
+  handler: async (ctx, args) => {
+    const ids = args.ids.map((id) => ctx.db.normalizeId("prompts", id));
+    if (!ids.every((id) => id !== null)) return null;
     const now = Date.now();
     for (const id of ids) {
       await ctx.db.patch(id, { processed: true, processedAt: now });
