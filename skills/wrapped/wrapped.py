@@ -16,8 +16,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
-from common import (LOOP_TAG_RE, TASK_RE, cfg_get, get_tz, h2_body, list_dated_notes,
-                    load_config, loop_text, notes_repo_dir, parse_note, read_note,
+from common import (cfg_get, get_tz, h2_body, list_dated_notes, load_config,
+                    notes_repo_dir, parse_note, read_loop, read_note,
                     strip_code_blocks, utf8_stdio)
 
 KINDS = ("Outcome", "Decided", "Bug", "Rule", "Learned")
@@ -99,15 +99,11 @@ def collect(cfg, month=None, year=None, today=None):
                     if kind == "Outcome":
                         candidates.append({**source, "project": label, "text": content.strip()})
         for line in (h2_body(text, "## Open loops") or "").splitlines():
-            task = TASK_RE.match(line)
-            if not task:
+            item = read_loop(line)
+            if not item:
                 continue
-            tag = LOOP_TAG_RE.search(task.group(2))
-            project = tag.group("project").strip() if tag else None
-            since = tag.group("since") if tag else None
-            item = loop_text(line)
-            key = (project, item, since)
-            closed = task.group(1).lower() == "x"
+            key = (item["project"], item["text"], item["since"])
+            closed = not item["open"]
             previous = loop_states.get(key)
             event = None
             if previous is None:
@@ -117,7 +113,8 @@ def collect(cfg, month=None, year=None, today=None):
             loop_states[key] = closed
             if event:
                 loop_counts[event] += 1
-                transitions.append({**source, "project": project, "text": item, "since": since, "event": event})
+                transitions.append({**source, "project": item["project"], "text": item["text"],
+                                    "since": item["since"], "event": event})
 
     month_counts = Counter(day.isoformat()[:7] for day in days)
     weekday_counts = Counter(day.weekday() for day in days)

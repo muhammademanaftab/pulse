@@ -21,8 +21,8 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    LOOP_TAG_RE, MONTHS, TASK_RE, UNSAFE_LABEL_RE, cfg_get, h2_body, list_dated_notes, load_config,
-    loop_text, parse_note, read_note, strip_code_blocks, utf8_stdio)
+    MONTHS, UNSAFE_LABEL_RE, cfg_get, h2_body, list_dated_notes, load_config,
+    parse_note, read_loop, read_note, strip_code_blocks, utf8_stdio)
 
 ABOUT_TODO = "About: not written yet."
 SECTIONS = [("Decided", "## Decisions"), ("Bug", "## Bugs"),
@@ -75,10 +75,10 @@ def collect(daily_dir: str, vault: str, ignore: set[str], names: dict[str, str])
     ledger = next((h2_body(t, "## Open loops") for t in reversed(texts)
                    if h2_body(t, "## Open loops") is not None), "")
     for ln in ledger.splitlines():
-        t, tag = TASK_RE.match(ln), LOOP_TAG_RE.search(ln)
-        label = names.get(tag.group("project").strip().lower()) if tag else None
-        if t and t.group(1) == " " and label in projects:
-            projects[label]["open"].append(f"- {loop_text(ln)} (since {tag.group('since')})")
+        item = read_loop(ln)
+        label = names.get(item["project"].lower()) if item and item["project"] else None
+        if label in projects and item["open"]:
+            projects[label]["open"].append(f"- {item['text']} (since {item['since']})")
     return projects, unsafe
 
 

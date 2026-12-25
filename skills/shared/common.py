@@ -33,8 +33,10 @@ ANY_H3_RE = re.compile(r"^###\s")
 H2_RE = re.compile(r"^##\s")
 BULLET_RE = re.compile(r"^\s*-\s+(.*)$")
 TASK_RE = re.compile(r"^- \[( |x|X)\] (.+)$")
+DAY = rf"(?:{'|'.join(MONTHS)}|[A-Z][a-z]{{2}}) \d{{1,2}}"
 LOOP_TAG_RE = re.compile(
-    r"\s*\((?P<project>(?:[^()]|\([^()]*\))*?),\s*since (?P<since>[A-Z][a-z]{2} \d{1,2})[^()]*\)\s*$")
+    rf"\s*\((?P<project>(?:[^()]|\([^()]*\))*?),\s*since (?P<since>{DAY})"
+    r"(?P<progress>(?:[^()]|\([^()]*\))*)\)\s*$")
 
 
 def strip_code(text: str) -> str:
@@ -240,6 +242,22 @@ def loop_text(line: str) -> str:
     """An Open loops line without its checkbox and `(Project, since ...)` tag."""
     m = TASK_RE.match(line)
     return LOOP_TAG_RE.sub("", m.group(2) if m else line).strip()
+
+
+def short_day(day: str) -> str:
+    month, number = day.split(" ")
+    return f"{month[:3]} {number}"
+
+
+def read_loop(line: str) -> dict | None:
+    task = TASK_RE.match(line)
+    if not task:
+        return None
+    tag = LOOP_TAG_RE.search(line)
+    return {"text": loop_text(line),
+            "project": tag.group("project").strip() if tag else None,
+            "since": short_day(tag.group("since")) if tag else None,
+            "open": task.group(1) == " "}
 
 
 def parse_note(text: str):

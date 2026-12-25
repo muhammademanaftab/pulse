@@ -64,6 +64,20 @@ def buckets_of(notes: dict[str, str | bytes]) -> tuple[int, dict | None]:
     return code, json.loads(out.getvalue()) if code == 0 else None
 
 
+def loops_in(*days: str) -> list[str]:
+    notes = {f"2026-06-{8 + i:02d}": GOOD.split("## Open loops")[0] + "## Open loops\n\n" + loops + "\n"
+             for i, loops in enumerate(days)}
+    return buckets_of(notes)[1]["open_loops"]
+
+
+def test_open_loops_keep_items_with_nested_parentheses_a_full_month_or_no_tag():
+    progress = "- [ ] Load test. (Alerts, since Jun 8; retried Jun 9 (failed))"
+    assert loops_in("- [ ] Load test. (Alerts, since Jun 8)", progress) == [progress]
+    assert loops_in("- [ ] Review. (Alerts, since June 8)", "- [x] Review. (Alerts, since Jun 8, done Jun 9)") == [
+        "- [x] Review. (Alerts, since Jun 8, done Jun 9)"]
+    assert loops_in("- [ ] Call Sam. (since Jun 8)") == ["- [ ] Call Sam. (since Jun 8)"]
+
+
 def test_buckets_ignores_fenced_code():
     fenced = GOOD.replace("- Added a preview button. Deployed.",
                           "- Added a preview button. Deployed.\n```\n### **Ghost**\n- ghost bullet\n"

@@ -30,9 +30,9 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    BANNED_RE, DASH_RE, DATE_FILE_RE, LOOP_TAG_RE, TASK_RE, UNSAFE_LABEL_RE, cfg_get, get_tz, h2_body,
+    BANNED_RE, DASH_RE, DATE_FILE_RE, DAY, LOOP_TAG_RE, TASK_RE, UNSAFE_LABEL_RE, cfg_get, get_tz, h2_body,
     link_into_hubs, list_dated_notes, load_config, loop_text, notes_repo_dir, pulse_home,
-    read_note,
+    read_loop, read_note, short_day,
     render_label, strip_code, strip_code_blocks, utf8_stdio,
     load_labels, path_label, rx_search, strip_comment,
     load_convex_env, convex_creds, canonical_project, is_noise_folder, clean_label,
@@ -51,7 +51,7 @@ SECTIONS = ["## Summary", "## Work log", "## Open loops"]
 BLOCK_HEADING_RE = re.compile(
     r"^###\s+(?:\[\[(?P<link>[^\]#|]+)(?:[#|][^\]]*)?\]\]|\*\*(?P<bold>[^*]+)\*\*)\s*$")
 PREFIX_RE = re.compile(r"^- (\*\*)?(outcome|decided|bug|rule|learned|open|refs)(\*\*)?:", re.I)
-CLOSED_RE = re.compile(r",\s*(?:done [A-Z][a-z]{2} \d{1,2}|dropped [A-Z][a-z]{2} \d{1,2}:)")
+CLOSED_RE = re.compile(rf",\s*(?:done {DAY}|dropped {DAY}:)")
 
 
 def resolve_date(arg: str | None, tz) -> str:
@@ -217,7 +217,7 @@ def since_age(since: str, date: str) -> int | None:
     nd = datetime.strptime(date, "%Y-%m-%d")
     for year in range(nd.year, nd.year - 4, -1):
         try:
-            d = datetime.strptime(f"{since} {year}", "%b %d %Y")
+            d = datetime.strptime(f"{short_day(since)} {year}", "%b %d %Y")
         except ValueError:
             continue
         if d <= nd:
@@ -256,8 +256,8 @@ def cmd_open_loops(args) -> int:
 
 
 def loop_key(line: str) -> tuple[str, str | None]:
-    tag = LOOP_TAG_RE.search(line)
-    return loop_text(line), tag.group("since") if tag else None
+    item = read_loop(line)
+    return item["text"], item["since"]
 
 
 def edit_loops(path: str, add: list[str], closed: set) -> int:

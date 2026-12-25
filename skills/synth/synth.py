@@ -26,12 +26,11 @@ from datetime import timedelta
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
     BANNED_RE, DASH_RE, cfg_get, get_tz, h2_body, link_into_hubs, load_config, notes_repo_dir,
-    parse_note, read_note, render_label, resolve_week_end, strip_code_blocks, strip_code, utf8_stdio)
+    parse_note, read_loop, read_note, render_label, resolve_week_end, strip_code_blocks, strip_code, utf8_stdio)
 
 WEEKLY_SECTIONS = ["## What you worked on", "## What I skipped (and why)",
                    "## One number to remember", "## Sources"]
 COVERAGE_SECTIONS = ["## What you worked on", "## What I skipped (and why)"]
-LOOP_RE = re.compile(r"^- \[( |x|X)\] (.+?)\s*\([^()]*(?:\([^()]*\)[^()]*)*since [^()]*\)\s*$")
 
 
 def cmd_collect(args) -> int:
@@ -106,8 +105,8 @@ def cmd_buckets(args) -> int:
         text = strip_code_blocks(read_note(full))
         summary, blocks = parse_note(text)
         for ln in (h2_body(text, "## Open loops") or "").splitlines():
-            if (t := LOOP_RE.match(ln)):
-                loop_state[t.group(2)] = ln
+            if (item := read_loop(ln)):
+                loop_state[item["text"]] = ln
         if summary:
             daily_summaries.append({"date": note_date, "summary": summary})
         for blk in blocks:

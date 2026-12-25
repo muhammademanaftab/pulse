@@ -68,6 +68,14 @@ def test_day_without_open_items():
         assert st.lint_standup(quiet) == []
 
 
+def test_open_items_keep_their_project_when_the_tag_has_parentheses_or_a_full_month():
+    with tempfile.TemporaryDirectory() as root:
+        write_note(root, "2026-06-02", GOOD + "- [ ] Load test. (Alerts, since Jun 2; retried Jun 2 (failed))\n"
+                   "- [ ] Review. (Alerts, since June 2)\n")
+        assert collect(root)["open_items"][1:] == [
+            {"project": "Alerts", "text": "Load test."}, {"project": "Alerts", "text": "Review."}]
+
+
 def test_latest_completed_note_skips_today_future_and_invalid_dates():
     with tempfile.TemporaryDirectory() as root:
         for day in ("2026-05-29", "2026-05-32", "2026-06-01", "2026-06-02"):

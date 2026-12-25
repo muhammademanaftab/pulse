@@ -16,9 +16,9 @@ from datetime import date, datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (
-    BANNED_RE, DASH_RE, LOOP_TAG_RE, TASK_RE, cfg_get, get_tz, h2_body,
-    list_dated_notes, load_config, loop_text, notes_repo_dir, parse_note,
-    read_note, strip_code_blocks, utf8_stdio)
+    BANNED_RE, DASH_RE, cfg_get, get_tz, h2_body,
+    list_dated_notes, load_config, notes_repo_dir, parse_note,
+    read_loop, read_note, strip_code_blocks, utf8_stdio)
 
 SECTIONS = ["## Yesterday", "## Today", "## Blockers"]
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
@@ -55,11 +55,9 @@ def collect(cfg: dict, requested: str | None, today: date) -> dict:
     summary, projects = parse_note(text)
     open_items = []
     for line in (h2_body(text, "## Open loops") or "").splitlines():
-        task = TASK_RE.match(line)
-        if task and task.group(1) == " ":
-            tag = LOOP_TAG_RE.search(line)
-            open_items.append({"project": tag.group("project").strip() if tag else None,
-                               "text": loop_text(line)})
+        item = read_loop(line)
+        if item and item["open"]:
+            open_items.append({"project": item["project"], "text": item["text"]})
     return {"notes_repo_dir": repo, "source_date": source_date.isoformat(),
             "today": today.isoformat(), "note": os.path.relpath(path, repo).replace("\\", "/"),
             "summary": summary, "projects": projects, "open_items": open_items,

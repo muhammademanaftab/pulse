@@ -115,6 +115,15 @@ def test_closed_item_leaves_the_open_list():
     assert "## Open\n\n- None.\n" in open(page(root, "Web App"), encoding="utf-8").read()
 
 
+def test_open_list_reads_tags_with_parentheses_and_full_month_names():
+    root = vault()
+    rewrite(daily(root, "2026-06-03"), lambda t: t.replace(
+        "(Web App, since Jun 2)", "(Web App, since June 2; retried Jun 3 (failed))"))
+    sync(root)
+    assert "- Add the preview button to mobile. (since Jun 2)" in open(
+        page(root, "Web App"), encoding="utf-8").read()
+
+
 def test_hand_written_note_is_left_alone_but_still_linked():
     root = vault()
     os.makedirs(os.path.dirname(page(root, "Web App")))

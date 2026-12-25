@@ -105,6 +105,15 @@ def test_loop_observations_deduplicate_repeats_and_keep_projects_separate():
         assert all(event["note"].startswith("Pulse/Daily/") for event in got["observations"])
 
 
+def test_a_loop_closed_with_parentheses_in_its_tag_is_the_same_loop():
+    with tempfile.TemporaryDirectory() as root:
+        note(root, "2026-06-02", work() + "## Open loops\n- [ ] Load test. (Alerts, since Jun 2)\n")
+        note(root, "2026-06-05", work() + "## Open loops\n- [x] Load test. (Alerts, since June 2, done Jun 5 (PR #42))\n")
+        got = collect(root)["loops"]
+        assert got["last_seen_open"] == 0 and len(got["observations"]) == 2, got
+        assert {(o["project"], o["text"], o["since"]) for o in got["observations"]} == {("Alerts", "Load test.", "Jun 2")}
+
+
 def test_empty_period_and_missing_repository():
     with tempfile.TemporaryDirectory() as root:
         got = collect(root)

@@ -20,8 +20,8 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    LOOP_TAG_RE, TASK_RE, cfg_get, h2_body, list_dated_notes, load_config, loop_text,
-    parse_note, read_note, strip_code_blocks, utf8_stdio)
+    cfg_get, h2_body, list_dated_notes, load_config, parse_note, read_loop, read_note,
+    strip_code_blocks, utf8_stdio)
 
 TYPES = ["outcome", "decided", "bug", "rule", "learned", "open", "refs", "result", "summary"]
 PREFIX_RE = re.compile(r"^(Outcome|Decided|Bug|Rule|Learned|Open|Refs): ")
@@ -109,10 +109,10 @@ def entries(path: str, vault: str):
             yield {**base, "project": blk["project"],
                    "type": m.group(1).lower() if m else "result", "text": bullet}
     for ln in (h2_body(text, "## Open loops") or "").splitlines():
-        t, tag = TASK_RE.match(ln), LOOP_TAG_RE.search(ln)
-        if t and tag:
-            yield {**base, "project": tag.group("project").strip(), "type": "open",
-                   "text": loop_text(ln), "state": "open" if t.group(1) == " " else "closed"}
+        item = read_loop(ln)
+        if item and item["project"]:
+            yield {**base, "project": item["project"], "type": "open",
+                   "text": item["text"], "state": "open" if item["open"] else "closed"}
 
 
 def score(entry: dict, query: list[str]) -> int:

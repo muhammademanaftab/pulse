@@ -32,6 +32,7 @@ def load(name, path):
 
 
 dg = load("digest", os.path.join(REPO, "skills", "digest", "digest.py"))
+common = sys.modules["common"]
 
 GOOD = """---
 date: "2026-06-02"
@@ -624,6 +625,40 @@ def test_tag_allows_parentheses_in_project():
     line = "- [ ] Ship it. (Web App (beta), since Jun 2)"
     assert dg.LOOP_TAG_RE.search(line).group("project") == "Web App (beta)"
     assert dg.loop_text(line) == "Ship it."
+
+
+def test_tag_allows_parentheses_and_full_month_names_after_since():
+    for tag, project, since in (
+        ("(Alerts, since Jun 2, done Jun 5 (PR #42))", "Alerts", "Jun 2"),
+        ("(Alerts, since Jun 2; retried Jun 3 (failed), done Jun 5 (PR #42))", "Alerts", "Jun 2"),
+        ("(Web App (beta), since June 2, dropped June 5: replaced (see #9))", "Web App (beta)", "Jun 2"),
+        ("(Alerts, since May 12)", "Alerts", "May 12")):
+        item = common.read_loop(f"- [x] Load test (staging). {tag}")
+        assert item["text"] == "Load test (staging).", (tag, item)
+        assert (item["project"], item["since"]) == (project, since), (tag, item)
+    for line in ("- [ ] Load test. (Alerts, since Release 2)", "- [ ] Load test. (Alerts, since Jun 2) again"):
+        item = common.read_loop(line)
+        assert (item["text"], item["project"], item["since"]) == (line[6:], None, None), item
+    assert common.read_loop("- None.") is None
+
+
+def test_closed_item_with_parentheses_or_a_full_month_passes_lint():
+    closed = GOOD.replace("- Open: Add the preview button to mobile.\n", "").replace(
+        "- [ ] Add the preview button to mobile. (Web App, since Jun 2)",
+        "- [x] Add the preview button to mobile. (Web App, since May 30, done Jun 2 (PR #42))")
+    assert lint(closed) == [], lint(closed)
+    closed = closed.replace("since May 30, done Jun 2 (PR #42)", "since May 30, done June 2")
+    assert lint(closed) == [], lint(closed)
+
+
+def test_full_month_name_has_an_age_and_closes_later_items():
+    assert dg.since_age("June 2", "2026-06-09") == 7
+    assert dg.since_age("September 30", "2026-10-01") == 1
+    later = GOOD.replace("- Open: Add the preview button to mobile.\n", "")
+    backfill = later.replace("- [ ] Add the preview button to mobile. (Web App, since Jun 2)",
+                             "- [x] Add the preview button to mobile. (Web App, since June 2, done Jun 3)")
+    root = vault_with({"2026-06-03": backfill, "2026-06-04": later})
+    assert "CLOSED 1 item(s)" in carry_forward(note_path(root, "2026-06-03"))
 
 
 def test_defer_today_before_noon_only():
