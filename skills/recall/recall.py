@@ -20,7 +20,7 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    cfg_get, h2_body, list_dated_notes, load_config, parse_note, read_loop, read_note,
+    cfg_get, h2_body, list_dated_notes, load_config, loop_id, parse_note, read_loop, read_note,
     strip_code_blocks, utf8_stdio)
 
 TYPES = ["outcome", "decided", "bug", "rule", "learned", "open", "refs", "result", "summary"]
@@ -174,7 +174,7 @@ def cmd_search(args) -> int:
     hits.sort(key=lambda h: h["score"], reverse=True)
     seen, unique = set(), []
     for h in hits:
-        key = (h["type"], h["project"], h["text"]) if h["type"] == "open" else id(h)
+        key = loop_id(h) if h["type"] == "open" else id(h)
         if key not in seen:
             seen.add(key)
             unique.append(h)

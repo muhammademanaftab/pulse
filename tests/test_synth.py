@@ -116,10 +116,10 @@ def test_buckets_fails_when_a_listed_note_is_missing():
     assert "were not found" in err.getvalue(), err.getvalue()
 
 
-def coverage(labels: list[str], body: str) -> int:
+def coverage(labels: list[str] | dict[str, dict], body: str) -> int:
     root = tempfile.mkdtemp()
     with open(os.path.join(root, "b.json"), "w", encoding="utf-8") as f:
-        json.dump({"buckets": {label: {} for label in labels}}, f)
+        json.dump({"buckets": labels if isinstance(labels, dict) else {label: {} for label in labels}}, f)
     with open(os.path.join(root, "w.md"), "w", encoding="utf-8") as f:
         f.write("---\ntype: weekly\n---\n\n# Week\n\nHeadline about June.\n\n" + body +
                 "\n## Sources\n\nx\n\n---\n\nPart of [[Pulse Weekly 2026-06|June 2026]]\n")
@@ -137,6 +137,19 @@ def test_coverage_needs_the_project_at_the_start_of_a_bullet():
     skipped = worked + "\n## What I skipped (and why)\n\n- Billing API (1 day): one quiet mention\n"
     assert coverage(["Web App", "Billing API", "Misc"], skipped) == 0
     assert coverage(["Infra (Terraform)"], "## What you worked on\n\n- [[Infra (Terraform)]] (1 day): x\n") == 0
+
+
+def test_projects_that_differ_only_by_case_are_one_bucket():
+    first, second = GOOD.replace("[[Web App]]", "**web app**"), GOOD
+    _, out = buckets_of({"2026-06-08": first, "2026-06-09": second})
+    assert {k: v["days"] for k, v in out["buckets"].items()} == {
+        "web app": ["2026-06-08", "2026-06-09"], "Notifications": ["2026-06-08", "2026-06-09"]}, out["buckets"]
+
+
+def test_coverage_accepts_the_page_name_the_label_renders_as():
+    body = "## What you worked on\n\n- [[Web App]] (2 days): x\n"
+    assert coverage({"web app": {"rendered": "[[Web App]]"}}, body) == 0
+    assert coverage({"web app": {"rendered": "**web app**"}}, body) == 1
 
 
 def test_default_week_is_the_last_finished_one_even_on_a_sunday():

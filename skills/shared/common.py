@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from urllib.request import Request
 
@@ -138,12 +139,22 @@ def resolve_week_end(arg: str | None, tz) -> date:
     return today - timedelta(days=today.weekday() + 1)
 
 
+def fold_name(name: str) -> str:
+    return unicodedata.normalize("NFC", name).lower()
+
+
+def project_page(label: str, projects_dir: str | None) -> str | None:
+    folder = os.path.expanduser(projects_dir or "")
+    pages = sorted(f[:-3] for f in os.listdir(folder) if f.endswith(".md")) if os.path.isdir(folder) else []
+    if label in pages:
+        return label
+    return next((page for page in pages if fold_name(page) == fold_name(label)), None)
+
+
 def render_label(label: str, projects_dir: str | None) -> str:
     """Wikilink iff the project note exists, else bold. No dead links possible."""
-    if projects_dir and os.path.isfile(
-            os.path.join(os.path.expanduser(projects_dir), f"{label}.md")):
-        return f"[[{label}]]"
-    return f"**{label}**"
+    page = project_page(label, projects_dir)
+    return f"[[{page}]]" if page else f"**{label}**"
 
 
 def upsert_list(text: str, heading: str, new_line: str, reverse: bool = False):
@@ -276,7 +287,7 @@ def read_loop(line: str) -> dict | None:
 
 
 def loop_id(item: dict) -> tuple[str, str]:
-    return (item["project"] or "").lower(), item["text"]
+    return fold_name(item["project"] or ""), item["text"]
 
 
 def loop_items(body: str) -> list[dict]:

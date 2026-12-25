@@ -90,6 +90,17 @@ def test_item_closed_with_parentheses_in_its_tag_is_not_still_open():
     assert [(h["date"], h["project"], h["state"]) for h in loops] == [("2026-06-09", "Web App", "done")], hits
 
 
+def test_an_item_is_reported_once_when_only_the_projects_case_changed():
+    root = tempfile.mkdtemp()
+    folder = os.path.join(root, "Pulse", "Daily", "2026-06")
+    os.makedirs(folder)
+    for date, text in (("2026-06-02", GOOD), ("2026-06-09", DAY2.replace("(Web App,", "(web app,"))):
+        with open(os.path.join(folder, f"{date}.md"), "w", encoding="utf-8") as f:
+            f.write(text)
+    loops = [h for h in search("preview", "mobile", type=["open"], vault=root)["hits"] if "state" in h]
+    assert [(h["date"], h["state"]) for h in loops] == [("2026-06-09", "done")], loops
+
+
 def test_dropped_items_are_not_reported_as_done():
     root = tempfile.mkdtemp()
     folder = os.path.join(root, "Pulse", "Daily", "2026-06")

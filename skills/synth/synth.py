@@ -25,7 +25,7 @@ from datetime import timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    cfg_get, get_tz, h2_body, link_into_hubs, load_config, loop_items, notes_repo_dir,
+    cfg_get, fold_name, get_tz, h2_body, link_into_hubs, load_config, loop_items, notes_repo_dir,
     pair_loops, parse_note, read_note, render_label, resolve_week_end, strip_code_blocks, style_problems, utf8_stdio)
 
 WEEKLY_SECTIONS = ["## What you worked on", "## What I skipped (and why)",
@@ -92,6 +92,7 @@ def cmd_buckets(args) -> int:
     daily_summaries = []
     scanned = 0
     loops: list[dict] = []
+    names: dict[str, str] = {}
     missing = [rel for rel in week.get("notes", [])
                if not os.path.isfile(os.path.join(repo, rel) if repo else rel)]
     if missing:
@@ -110,7 +111,7 @@ def cmd_buckets(args) -> int:
         if summary:
             daily_summaries.append({"date": note_date, "summary": summary})
         for blk in blocks:
-            label = blk["project"]
+            label = names.setdefault(fold_name(blk["project"]), blk["project"])
             bkt = buckets.setdefault(label, {
                 "days": [], "bold": blk["bold"],
                 "rendered": render_label(label, projects_dir), "entries": []})
@@ -198,7 +199,8 @@ def cmd_coverage(args) -> int:
 
     def named(label: str) -> bool:
         return any(re.search(rf"(?<!\w){re.escape(label)}(?!\w)", h) for h in heads)
-    missing = [label for label in buckets if label not in ignore and not named(label)]
+    missing = [label for label, bucket in buckets.items() if label not in ignore
+               and not named(label) and not named(bucket.get("rendered", label).strip("[]*"))]
     if missing:
         print(f"FAIL coverage: {len(missing)} project(s) that appeared this week are "
               f"not named in {args.weekly_note}", file=sys.stderr)

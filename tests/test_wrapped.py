@@ -129,6 +129,15 @@ def test_dropped_loops_are_counted_apart_from_done_ones():
         assert last["tag"] == "Alerts, since Jun 2, dropped Jun 9: stale, no activity in 7 days", last
 
 
+def test_projects_that_differ_only_by_case_are_counted_together():
+    with tempfile.TemporaryDirectory() as root:
+        note(root, "2026-06-02", work() + "## Open loops\n- [ ] Review. (Web App, since Jun 2)\n")
+        note(root, "2026-06-03", work("web app") + "## Open loops\n- [x] Review. (web app, since Jun 2, done Jun 3)\n")
+        got = collect(root)
+        assert [(p["project"], p["day_count"]) for p in got["projects"]] == [("Web App", 2)], got
+        assert got["loops"]["done_after_open"] == 1 and got["loops"]["last_seen_open"] == 0, got
+
+
 def test_empty_period_and_missing_repository():
     with tempfile.TemporaryDirectory() as root:
         got = collect(root)

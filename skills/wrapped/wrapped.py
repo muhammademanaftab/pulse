@@ -16,8 +16,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
-from common import (cfg_get, get_tz, h2_body, list_dated_notes, load_config,
-                    notes_repo_dir, parse_note, read_loop, read_note,
+from common import (cfg_get, fold_name, get_tz, h2_body, list_dated_notes, load_config,
+                    loop_id, notes_repo_dir, parse_note, read_loop, read_note,
                     strip_code_blocks, utf8_stdio)
 
 KINDS = ("Outcome", "Decided", "Bug", "Rule", "Learned")
@@ -71,7 +71,7 @@ def collect(cfg, month=None, year=None, today=None):
         raise ValueError("wrapped_subfolder must stay inside the notes repo")
 
     sources, candidates, transitions = [], [], []
-    days, projects, loop_states = set(), {}, {}
+    days, projects, names, loop_states = set(), {}, {}, {}
     typed = dict.fromkeys(KINDS, 0)
     loop_counts = dict.fromkeys(("first_seen_open", "first_seen_done", "first_seen_dropped",
                                  "done_after_open", "dropped_after_open", "reopened"), 0)
@@ -90,7 +90,7 @@ def collect(cfg, month=None, year=None, today=None):
         for block in blocks:
             if not block["bullets"]:
                 continue
-            label = block["project"]
+            label = names.setdefault(fold_name(block["project"]), block["project"])
             days.add(day)
             projects.setdefault(label, set()).add(day)
             for bullet in block["bullets"]:
@@ -103,7 +103,7 @@ def collect(cfg, month=None, year=None, today=None):
             item = read_loop(line)
             if not item:
                 continue
-            key = (item["project"], item["text"], item["since"])
+            key = (*loop_id(item), item["since"])
             state = item["state"]
             previous = loop_states.get(key)
             event = None

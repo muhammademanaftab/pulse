@@ -522,6 +522,24 @@ def test_check_links_resolves_pages_outside_the_scanned_folder():
         assert run(None) == 1
 
 
+def write_files(files: dict[str, str]) -> str:
+    root = tempfile.mkdtemp()
+    for rel, text in files.items():
+        os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+        with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+            f.write(text)
+    return root
+
+
+def test_a_label_links_to_a_page_whose_name_differs_only_in_case():
+    root = write_files({"Web App.md": "x", "Caf\u00e9.md": "x"})
+    for label, want in (("web app", "[[Web App]]"), ("Web App", "[[Web App]]"), ("CAF\u00c9", "[[Caf\u00e9]]"),
+                        ("web", "**web**"), ("../x", "**../x**")):
+        assert common.render_label(label, root) == want, (label, common.render_label(label, root))
+    assert common.render_label("web app", os.path.join(root, "missing")) == "**web app**"
+    assert common.render_label("web app", None) == "**web app**"
+
+
 def test_labels_are_cleaned_and_a_bad_date_is_a_clean_error():
     assert dg.clean_label('say "hi" a*b') == "say hi a b"
     assert dg.clean_label("client/server: v2") == "client server v2"

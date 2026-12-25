@@ -21,8 +21,8 @@ from datetime import timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    UNSAFE_LABEL_RE, cfg_get, get_tz, h2_body, link_into_hubs, load_config, notes_repo_dir,
-    parse_note, read_note, resolve_week_end, strip_code_blocks, style_problems, utf8_stdio)
+    cfg_get, fold_name, get_tz, h2_body, link_into_hubs, load_config, notes_repo_dir,
+    parse_note, project_page, read_note, resolve_week_end, strip_code_blocks, style_problems, utf8_stdio)
 
 LINKEDIN_MAX = 3000
 TWEET_MAX = 280
@@ -61,7 +61,7 @@ def cmd_collect(args) -> int:
 
     weekly_rel = f"{weekly}/{ym}/{end}.md"
     has_weekly = os.path.isfile(os.path.join(repo, weekly_rel))
-    notes, summaries, labels = [], [], []
+    notes, summaries, names = [], [], {}
     for offset in range(7):
         iso = (week_start + timedelta(days=offset)).isoformat()
         rel = f"{daily}/{iso[:7]}/{iso}.md"
@@ -71,11 +71,15 @@ def cmd_collect(args) -> int:
         summary, blocks = parse_note(strip_code_blocks(read_note(os.path.join(repo, rel))))
         if summary:
             summaries.append({"date": iso, "summary": summary})
-        labels += [b["project"] for b in blocks if b["project"] not in labels + ["Misc"]]
+        for block in blocks:
+            names.setdefault(fold_name(block["project"]), block["project"])
     pages = []
-    for label in labels:
-        rel = f"{projects}/{label}.md"
-        if UNSAFE_LABEL_RE.search(label) or ".." in label or not os.path.isfile(os.path.join(repo, rel)):
+    for label in names.values():
+        if label == "Misc":
+            continue
+        page = project_page(label, os.path.join(repo, projects))
+        rel = f"{projects}/{page}.md"
+        if not page:
             pages.append({"project": label, "page": None, "about": ""})
             continue
         about = ABOUT_RE.search(read_note(os.path.join(repo, rel)))

@@ -73,6 +73,12 @@ def test_labels_probes_and_empty_week():
     assert empty['estimated_total_hours'] == 0 and len(empty['dates']) == 7
 
 
+def test_projects_that_differ_only_by_case_share_a_row():
+    rows = [event('2026-06-01T10:00:00+00:00', 'Client API'), event('2026-06-01T10:20:00+00:00', 'client api')]
+    got = estimate(rows, rounding=1)
+    assert [(p['project'], p['minutes_by_day']['2026-06-01']) for p in got['projects']] == [('Client API', 25)], got
+
+
 def test_period_and_invalid_input():
     with patch.object(t, 'resolve_week_end', return_value=date(2026, 6, 7)) as resolve:
         assert t.period(None, None, timezone.utc) == (DAY, date(2026, 6, 7))

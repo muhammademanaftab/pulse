@@ -16,7 +16,7 @@ from datetime import date
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (
-    cfg_get, list_dated_notes, load_config, notes_repo_dir,
+    cfg_get, fold_name, list_dated_notes, load_config, notes_repo_dir,
     parse_note, read_note, render_label, strip_code_blocks, style_problems, utf8_stdio)
 
 CATEGORIES = ["### Outcomes", "### Decisions and reasons", "### Hard bugs fixed"]
@@ -38,7 +38,7 @@ def collect(cfg: dict, start: str, end: str) -> dict:
     projects_dir = os.path.join(repo, cfg_get(
         cfg, "projects_subfolder", "PULSE_PROJECTS_SUBFOLDER", "Pulse/Projects"))
     output_dir = cfg_get(cfg, "brag_subfolder", "PULSE_BRAG_SUBFOLDER", "Pulse/Brag")
-    notes, projects = [], {}
+    notes, projects, names = [], {}, {}
     for path in list_dated_notes(os.path.join(repo, daily)):
         stamp = os.path.basename(path)[:-3]
         try:
@@ -55,7 +55,7 @@ def collect(cfg: dict, start: str, end: str) -> dict:
         for block in blocks:
             if not block["bullets"]:
                 continue
-            label = block["project"]
+            label = names.setdefault(fold_name(block["project"]), block["project"])
             project = projects.setdefault(label, {
                 "rendered": render_label(label, projects_dir), "entries": []})
             project["entries"].append({"date": stamp, "source": source, "bullets": block["bullets"]})

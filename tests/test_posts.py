@@ -235,6 +235,15 @@ def test_collect_gathers_the_week():
         {"project": "Notifications", "page": None, "about": ""}], got
 
 
+def test_collect_finds_a_page_whose_name_differs_only_in_case():
+    root = vault()
+    with open(os.path.join(root, "Pulse/Daily/2026-06/2026-06-10.md"), "w", encoding="utf-8") as f:
+        f.write(GOOD.replace("Web App", "web app"))
+    os.remove(os.path.join(root, "Pulse/Daily/2026-06/2026-06-09.md"))
+    pages = {p["project"]: p["page"] for p in collect(root, "2026-06-14")["projects"]}
+    assert pages == {"web app": "Pulse/Projects/Web App.md", "Notifications": None}, pages
+
+
 def test_collect_without_a_weekly_note():
     got = collect(vault(), "2026-06-21")
     assert got["weekly_note"] is None and got["weekly_note_text"] == "" and got["daily_notes"] == [], got

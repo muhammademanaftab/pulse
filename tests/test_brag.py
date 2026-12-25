@@ -166,6 +166,17 @@ def test_project_headings_may_hold_a_dash_or_a_banned_word():
             assert [p.split(": ", 1)[1][:14] for p in problems] == ["em/en dash", "AI-tell phrase"], problems
 
 
+def test_projects_that_differ_only_by_case_share_one_heading():
+    with tempfile.TemporaryDirectory() as root:
+        write(root, "Pulse/Projects/Web App.md", "# Web App\n")
+        note(root, "2026-05-31", GOOD.replace("Web App", "web app"))
+        note(root, "2026-06-02")
+        got = collect(root)
+        assert list(got["projects"]) == ["web app", "Notifications"], got
+        project = got["projects"]["web app"]
+        assert project["rendered"] == "[[Web App]]" and len(project["entries"]) == 2, project
+
+
 def test_cli_collect_lint_errors_and_utf8():
     with tempfile.TemporaryDirectory() as root:
         path = note(root, "2026-06-02", GOOD.replace("Alerts no longer", "Caf\u00e9 alerts no longer"))

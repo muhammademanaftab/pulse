@@ -20,7 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
-from common import (cfg_get, clean_label, convex_creds, fetch_convex_range, get_tz,
+from common import (cfg_get, clean_label, convex_creds, fetch_convex_range, fold_name, get_tz,
                     is_install_probe, load_config, load_labels, normalize, pulse_home,
                     resolve_labels, resolve_week_end, utf8_stdio)
 
@@ -97,7 +97,9 @@ def estimate(rows, labels, start, end, tz, idle_gap=30, rounding=15, lead_in=5):
         event["ts"] = int(stamp)
         events.append(event)
     events.sort(key=lambda e: (e["ts"], e["id"], e["session"], e["project"]))
-    projects = [clean_label(label) for label in resolve_labels(events, labels)]
+    names = {}
+    projects = [names.setdefault(fold_name(label), label)
+                for label in map(clean_label, resolve_labels(events, labels))]
     # Turns up to one idle gap outside the range only settle where an interval
     # starts or ends, so a day's estimate is the same whatever range it is part of.
     blocks, in_range, previous = [], 0, None
