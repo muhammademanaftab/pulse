@@ -89,7 +89,8 @@ share it.
   `v0.3.3`) each run, so an unattended push-capable agent only ever runs reviewed,
   tagged code. When you cut a new release, bump the `--branch` tag in
   `digest.md`, `synth.md` and `posts.md`.
-- **Attach the pulse repo:** attach it alongside your notes repo to pin the version.
+- **Attach the pulse repo:** attach it alongside your notes repo. Each run then uses the
+  newest code on its default branch, not a pinned release.
 
 ## Notes repo access (pick one)
 
@@ -99,6 +100,10 @@ share it.
   `https://x-access-token:${GITHUB_TOKEN}@github.com/<you>/<notes-repo>.git`.
 
 The notes repo must exist on GitHub for the routine to push to it.
+
+claude.ai pushes to a new `claude/` branch unless the instructions name another one, so
+each instruction block says to push to the default branch. If your older notes are on
+`claude/` branches, merge them into the default branch once.
 
 ## Rule every routine follows
 

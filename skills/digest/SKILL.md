@@ -199,7 +199,8 @@ SKILL file.
    (`digest.py lint "<note>" --allow-legacy`), and re-run the link health gate.
 
    In the notes repo, commit the note, the month hub and index from step 6,
-   every note carry-forward changed, the project pages, and every relinked note. Push to its branch, then verify the push
+   every note carry-forward changed, the project pages, and every relinked note. Push the branch the notes live on (the default
+   branch, never a new `claude/` branch), then verify the push
    landed (`git ls-remote origin <branch>` shows the same SHA as `HEAD`). If git says there is nothing to commit, the files already match what is pushed: that is success, not a failure.
    Only after that, mark the rows:
 
