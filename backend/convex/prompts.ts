@@ -19,7 +19,7 @@ async function changeExisting(
   return { changed: ids.length - missing, missing };
 }
 
-export const insert = internalMutation({
+export const upsert = internalMutation({
   args: {
     username: v.optional(v.string()),
     eventId: v.optional(v.string()),
@@ -40,7 +40,18 @@ export const insert = internalMutation({
         .query("prompts")
         .withIndex("by_event_id", (q) => q.eq("eventId", eventId))
         .first();
-      if (existing) return existing._id;
+      if (existing) {
+        if ((args.response ?? "").length > (existing.response ?? "").length) {
+          await ctx.db.patch("prompts", existing._id, {
+            message: args.message,
+            response: args.response,
+            model: args.model,
+            processed: false,
+            processedAt: undefined,
+          });
+        }
+        return existing._id;
+      }
     }
     const id = await ctx.db.insert("prompts", {
       ...args,

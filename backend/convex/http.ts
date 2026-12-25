@@ -84,7 +84,7 @@ http.route({
       return json({ error: "payload too large" }, 413);
     }
 
-    const id = await ctx.runMutation(internal.prompts.insert, row);
+    const id = await ctx.runMutation(internal.prompts.upsert, row);
     return json({ ok: true, id });
   }),
 });

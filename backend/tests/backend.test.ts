@@ -295,3 +295,54 @@ test("marking reads each row once, so a heavy batch stays inside the limits", as
     missing: 0,
   });
 });
+
+test("a repeated event_id with a longer response updates the row and reopens it", async () => {
+  const t = setup();
+  const id = await ingest(t);
+  await post(t, "/mark-processed", { ids: [id] });
+  const [before] = await stored(t);
+  const again = await ingest(t, {
+    message: "fix the bug\n\nand the test",
+    response: "fixed, and the background run passed",
+    model: "claude-newer",
+    timestamp: "2026-06-03T09:00:00Z",
+    project: "other",
+  });
+  expect(again).toBe(id);
+  const { processedAt, ...kept } = before;
+  expect(processedAt).toEqual(expect.any(Number));
+  expect(await stored(t)).toEqual([
+    {
+      ...kept,
+      message: "fix the bug\n\nand the test",
+      response: "fixed, and the background run passed",
+      model: "claude-newer",
+      processed: false,
+    },
+  ]);
+});
+
+test("a repeat that is identical, shorter or without a response changes nothing", async () => {
+  const t = setup();
+  const id = await ingest(t);
+  await post(t, "/mark-processed", { ids: [id] });
+  const before = await stored(t);
+  for (const response of ["fixed", "other", "fix", undefined]) {
+    expect(await ingest(t, { message: "changed", response })).toBe(id);
+    expect(await stored(t)).toEqual(before);
+  }
+});
+
+test("a response that arrives after an empty one is stored", async () => {
+  const t = setup();
+  const id = await ingest(t, { response: undefined });
+  expect(await ingest(t)).toBe(id);
+  expect((await stored(t))[0].response).toBe("fixed");
+});
+
+test("turns without an event_id are never merged", async () => {
+  const t = setup();
+  await ingest(t, { event_id: undefined });
+  await ingest(t, { event_id: undefined, response: "fixed again" });
+  expect(await stored(t)).toHaveLength(2);
+});
