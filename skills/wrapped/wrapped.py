@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (cfg_get, fold_name, get_tz, h2_body, list_dated_notes, load_config,
-                    loop_id, notes_repo_dir, parse_note, read_loop, read_note,
+                    loop_id, notes_repo_dir, parse_day, parse_note, read_loop, read_note,
                     strip_code_blocks, utf8_stdio)
 
 KINDS = ("Outcome", "Decided", "Bug", "Rule", "Learned")
@@ -34,10 +34,8 @@ def resolve_period(month, year, today):
     if month is None:
         previous = today.replace(day=1) - timedelta(days=1)
         month = f"{previous.year:04d}-{previous.month:02d}"
-    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}", month):
-        raise ValueError("--month must be YYYY-MM")
     try:
-        start = date.fromisoformat(month + "-01")
+        start = parse_day(month + "-01")
     except ValueError:
         raise ValueError("--month must be a real YYYY-MM") from None
     return start, start.replace(day=calendar.monthrange(start.year, start.month)[1]), month
@@ -77,7 +75,7 @@ def collect(cfg, month=None, year=None, today=None):
                                  "done_after_open", "dropped_after_open", "reopened"), 0)
     for path in list_dated_notes(os.path.join(repo, daily)):
         try:
-            day = date.fromisoformat(os.path.basename(path)[:-3])
+            day = parse_day(os.path.basename(path)[:-3])
         except ValueError:
             continue
         if not start <= day <= end or os.path.basename(os.path.dirname(path)) != day.isoformat()[:7]:

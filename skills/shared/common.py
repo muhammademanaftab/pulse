@@ -121,13 +121,22 @@ def get_tz(cfg: dict):
     return timezone.utc
 
 
+def parse_day(value: str, name: str = "date") -> date:
+    try:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            raise ValueError
+        return date.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{name} must be a real date as YYYY-MM-DD, got {value!r}") from None
+
+
 def resolve_week_end(arg: str | None, tz) -> date:
     """Sunday of the most recently completed calendar week, or the given date."""
     if arg:
         try:
-            day = datetime.strptime(arg, "%Y-%m-%d").date()
-        except ValueError:
-            print(f"ERROR: --week-end must be YYYY-MM-DD, got {arg!r}", file=sys.stderr)
+            day = parse_day(arg, "--week-end")
+        except ValueError as error:
+            print(f"ERROR: {error}", file=sys.stderr)
             sys.exit(1)
         if day.weekday() != 6:
             sunday = day + timedelta(days=6 - day.weekday())
@@ -193,14 +202,11 @@ def link_into_hubs(args, kind: str) -> int:
     """Link the dated note into its month hub, and the hub into the index.
     Idempotent; creates either file if missing. kind is a HUB_KINDS key; args
     carries vault, subfolder, date, hub_prefix, index."""
-    if not re.match(r"^\d{4}-\d{2}-\d{2}$", args.date):
-        print(f"ERROR: --date must be YYYY-MM-DD, got {args.date!r}", file=sys.stderr)
-        return 1
     hub_type, list_heading, per_week, blurb = HUB_KINDS[kind]
     try:
-        d = datetime.strptime(args.date, "%Y-%m-%d")
-    except ValueError:
-        print(f"ERROR: --date is not a real date: {args.date!r}", file=sys.stderr)
+        d = parse_day(args.date, "--date")
+    except ValueError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
         return 1
     ym = args.date[:7]
     mname = f"{MONTHS[d.month - 1]} {d.year}"

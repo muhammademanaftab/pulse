@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from common import (  # noqa: E402
     DATE_FILE_RE, DAY, LOOP_TAG_RE, TASK_RE, UNSAFE_LABEL_RE, cfg_get, fold_name, get_tz, h2_body,
     link_into_hubs, list_dated_notes, load_config, loop_id, loop_items, loop_text, notes_repo_dir,
-    pair_loops, pulse_home, read_loop, read_note, short_day,
+    pair_loops, parse_day, pulse_home, read_loop, read_note, short_day,
     render_label, strip_code, strip_code_blocks, style_problems, utf8_stdio,
     load_labels, path_label, rx_search, strip_comment,
     load_convex_env, convex_creds, canonical_project, is_noise_folder, clean_label,
@@ -60,8 +60,7 @@ def resolve_date(arg: str | None, tz) -> str:
         return (now - timedelta(days=1)).strftime("%Y-%m-%d")
     if arg == "today":
         return now.strftime("%Y-%m-%d")
-    datetime.strptime(arg, "%Y-%m-%d")
-    return arg
+    return parse_day(arg, "--date").isoformat()
 
 
 def is_noise(prompt: str) -> bool:

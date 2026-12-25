@@ -16,25 +16,15 @@ from datetime import date, datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (
-    BANNED_RE, DASH_RE, cfg_get, get_tz, h2_body,
-    list_dated_notes, load_config, notes_repo_dir, parse_note,
-    read_loop, read_note, strip_code_blocks, utf8_stdio)
+    BANNED_RE, DASH_RE, cfg_get, get_tz, h2_body, list_dated_notes, load_config, notes_repo_dir, parse_day,
+    parse_note, read_loop, read_note, strip_code_blocks, utf8_stdio)
 
 SECTIONS = ["## Yesterday", "## Today", "## Blockers"]
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
 
 
-def parse_date(value: str) -> date:
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-        raise ValueError("--date must be a valid date as YYYY-MM-DD")
-    try:
-        return date.fromisoformat(value)
-    except ValueError:
-        raise ValueError("--date must be a valid date as YYYY-MM-DD") from None
-
-
 def collect(cfg: dict, requested: str | None, today: date) -> dict:
-    target = parse_date(requested) if requested is not None else None
+    target = parse_day(requested, "--date") if requested is not None else None
     repo = notes_repo_dir(cfg)
     if not repo or not os.path.isdir(repo):
         raise ValueError("no readable notes repo; configure notes_repo or NOTES_REPO")
@@ -42,7 +32,7 @@ def collect(cfg: dict, requested: str | None, today: date) -> dict:
     candidates = []
     for path in list_dated_notes(os.path.join(repo, daily)):
         try:
-            day = parse_date(os.path.basename(path)[:-3])
+            day = parse_day(os.path.basename(path)[:-3])
         except ValueError:
             continue
         if (target is not None and day == target) or (target is None and day < today):

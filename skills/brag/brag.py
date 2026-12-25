@@ -12,12 +12,11 @@ import json
 import os
 import re
 import sys
-from datetime import date
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (
     cfg_get, fold_name, list_dated_notes, load_config, notes_repo_dir,
-    parse_note, read_note, render_label, strip_code_blocks, style_problems, utf8_stdio)
+    parse_day, parse_note, read_note, render_label, strip_code_blocks, style_problems, utf8_stdio)
 
 CATEGORIES = ["### Outcomes", "### Decisions and reasons", "### Hard bugs fixed"]
 EMPTY = "No supported accomplishments recorded for this period."
@@ -25,10 +24,7 @@ LINK_RE = re.compile(r"\[\[([^\]\n]+)\]\]")
 
 
 def collect(cfg: dict, start: str, end: str) -> dict:
-    for value in (start, end):
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-            raise ValueError("dates must use YYYY-MM-DD")
-    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    first, last = parse_day(start, "--from"), parse_day(end, "--to")
     if first > last:
         raise ValueError("--from must be on or before --to")
     repo = notes_repo_dir(cfg)
@@ -42,7 +38,7 @@ def collect(cfg: dict, start: str, end: str) -> dict:
     for path in list_dated_notes(os.path.join(repo, daily)):
         stamp = os.path.basename(path)[:-3]
         try:
-            day = date.fromisoformat(stamp)
+            day = parse_day(stamp)
         except ValueError:
             continue
         if not first <= day <= last:

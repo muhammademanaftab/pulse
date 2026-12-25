@@ -22,7 +22,7 @@ from datetime import timedelta
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
     cfg_get, fold_name, get_tz, h2_body, link_into_hubs, load_config, notes_repo_dir,
-    parse_note, project_page, read_note, resolve_week_end, strip_code_blocks, style_problems, utf8_stdio)
+    parse_day, parse_note, project_page, read_note, resolve_week_end, strip_code_blocks, style_problems, utf8_stdio)
 
 LINKEDIN_MAX = 3000
 TWEET_MAX = 280
@@ -138,8 +138,10 @@ def lint_post(raw: str) -> list[str]:
         if fields.get("type") != "posts":
             problems.append("frontmatter needs `type: posts`")
         for key in ("week_start", "week_end"):
-            if not re.match(r"^\d{4}-\d{2}-\d{2}$", fields.get(key, "").strip("\"'")):
-                problems.append(f"frontmatter `{key}` must be a date as YYYY-MM-DD")
+            try:
+                parse_day(fields.get(key, "").strip("\"'"), f"frontmatter `{key}`")
+            except ValueError as error:
+                problems.append(str(error))
     if not re.search(r"^# \S", raw, re.M):
         problems.append("missing the `# Post drafts, week of ...` title")
     h2s = [m.group(1).rstrip() for m in re.finditer(r"^(## .*)$", raw, re.M)]

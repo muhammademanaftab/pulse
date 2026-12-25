@@ -12,7 +12,6 @@ import io
 import json
 import math
 import os
-import re
 import sys
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
@@ -21,7 +20,7 @@ from urllib.request import urlopen
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (cfg_get, clean_label, convex_creds, fetch_convex_range, fold_name, get_tz,
-                    is_install_probe, load_config, load_labels, normalize, pulse_home,
+                    is_install_probe, load_config, load_labels, normalize, parse_day, pulse_home,
                     resolve_labels, resolve_week_end, utf8_stdio)
 
 NOTICE = "Estimated hours of captured Claude Code activity, not tracked or billable time."
@@ -34,12 +33,7 @@ def period(since, until, tz):
     if since is None:
         end = resolve_week_end(None, tz)
         return end - timedelta(days=6), end
-    try:
-        if not all(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", x) for x in (since, until)):
-            raise ValueError()
-        start, end = date.fromisoformat(since), date.fromisoformat(until)
-    except ValueError:
-        raise ValueError("--since and --until must be real YYYY-MM-DD dates") from None
+    start, end = parse_day(since, "--since"), parse_day(until, "--until")
     if start > end or end == date.max:
         raise ValueError("--until must be on or after --since and before 9999-12-31")
     if (end - start).days >= 366:

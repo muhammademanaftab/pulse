@@ -16,17 +16,15 @@ import json
 import os
 import re
 import sys
-from datetime import datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    cfg_get, h2_body, list_dated_notes, load_config, loop_id, parse_note, read_loop, read_note,
+    cfg_get, h2_body, list_dated_notes, load_config, loop_id, parse_day, parse_note, read_loop, read_note,
     strip_code_blocks, utf8_stdio)
 
 TYPES = ["outcome", "decided", "bug", "rule", "learned", "open", "refs", "result", "summary"]
 PREFIX_RE = re.compile(r"^(Outcome|Decided|Bug|Rule|Learned|Open|Refs): ")
 WORD_RE = re.compile(r"[^\W_][\w.#/-]*")
-DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 LABEL_RE = re.compile(r"\b(?:Outcome|Decided|Why|Rejected|Bug|Cause|Fix|Rule|Learned|Open|Refs):")
 SPLIT_RE = re.compile(r"[._/#-]+")
 STOPWORDS = set("""a about an and are as at be been by did do does for from had has have how i in
@@ -121,15 +119,6 @@ def score(entry: dict, query: list[str]) -> int:
     return sum(2 for q in query if found(q, keys))
 
 
-def valid_date(value: str | None) -> bool:
-    if value is None:
-        return True
-    try:
-        return bool(DATE_RE.match(value)) and bool(datetime.strptime(value, "%Y-%m-%d"))
-    except ValueError:
-        return False
-
-
 def fail(message: str) -> int:
     print(json.dumps({"error": message}), file=sys.stderr)
     return 2
@@ -141,8 +130,11 @@ def cmd_search(args) -> int:
     if not repo:
         return fail("no notes_repo; run skills/setup/install.py notes")
     for flag, value in (("--since", args.since), ("--until", args.until)):
-        if not valid_date(value):
-            return fail(f"{flag} must be a real date as YYYY-MM-DD, got {value!r}")
+        try:
+            if value is not None:
+                parse_day(value, flag)
+        except ValueError as error:
+            return fail(str(error))
     if args.limit < 1:
         return fail("--limit must be 1 or more")
     vault = os.path.abspath(os.path.expanduser(repo))

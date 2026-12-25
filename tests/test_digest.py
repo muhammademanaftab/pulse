@@ -572,6 +572,16 @@ def test_labels_are_cleaned_and_a_bad_date_is_a_clean_error():
     assert "--date must be" in json.loads(err.getvalue())["error"]
 
 
+def test_a_date_is_a_real_day_written_as_yyyy_mm_dd():
+    assert common.parse_day("2028-02-29", "--date").isoformat() == "2028-02-29"
+    for bad in ("2026-6-2", "2026-02-30", "20260602", "2026-06-02\n", "2026-06-02T00", "\u0662026-06-02"):
+        for check in (common.parse_day, lambda value, name: dg.resolve_date(value, common.timezone.utc)):
+            try:
+                assert False, (bad, check(bad, "--date"))
+            except ValueError as error:
+                assert str(error) == f"--date must be a real date as YYYY-MM-DD, got {bad!r}", error
+
+
 def test_section_headings_typed_with_other_capitals_still_count():
     by_hand = PREV.replace("## Open loops", "## Open Loops").replace("## Work log", "## Work Log")
     root = vault_with({"2026-06-01": by_hand})
