@@ -95,3 +95,13 @@ export const markProcessed = internalMutation({
     return { count: changed, missing };
   },
 });
+
+export const deleteRows = internalMutation({
+  args: { ids: v.array(v.id("prompts")) },
+  handler: async (ctx, { ids }) => {
+    const { changed, missing } = await changeExisting(ctx, ids, (id) =>
+      ctx.db.delete("prompts", id),
+    );
+    return { deleted: changed, missing };
+  },
+});

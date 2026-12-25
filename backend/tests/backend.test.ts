@@ -1,5 +1,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { internal } from "../convex/_generated/api";
+import http from "../convex/http";
 import schema from "../convex/schema";
 import type { Id } from "../convex/_generated/dataModel";
 
@@ -345,4 +347,30 @@ test("turns without an event_id are never merged", async () => {
   await ingest(t, { event_id: undefined });
   await ingest(t, { event_id: undefined, response: "fixed again" });
   expect(await stored(t)).toHaveLength(2);
+});
+
+test("the owner can delete rows by id", async () => {
+  const t = setup();
+  const secret = (await ingest(t, { event_id: "a" })) as Id<"prompts">;
+  const kept = await ingest(t, { event_id: "b" });
+  const run = () => t.mutation(internal.prompts.deleteRows, { ids: [secret] });
+  expect(await run()).toEqual({ deleted: 1, missing: 0 });
+  expect(await run()).toEqual({ deleted: 0, missing: 1 });
+  expect((await stored(t)).map((row) => row._id)).toEqual([kept]);
+});
+
+test("only the four routes are reachable over HTTP and only siteUrl is public", async () => {
+  expect(http.getRoutes().map(([path, method]) => `${method} ${path}`).sort()).toEqual([
+    "GET /all",
+    "GET /unprocessed",
+    "POST /ingest",
+    "POST /mark-processed",
+  ]);
+  const functions = await Promise.all(
+    Object.entries(modules)
+      .filter(([path]) => !path.includes("_generated"))
+      .map(async ([, load]) => Object.entries((await load()) as Record<string, any>)),
+  );
+  const publicNames = functions.flat().filter(([, fn]) => fn?.isPublic && !fn.isHttp);
+  expect(publicNames.map(([name]) => name)).toEqual(["siteUrl"]);
 });
