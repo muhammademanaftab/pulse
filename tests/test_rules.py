@@ -10,10 +10,10 @@ import rules
 
 
 def make_environment(
-    root, notes, claude="", project_label="Demo App", labels_content=None
+    root, notes, claude="", project_label="Demo App", labels_content=None, folder="demo"
 ):
     root = Path(root)
-    project = root / "demo"
+    project = root / folder
     project.mkdir(parents=True)
 
     pulse = root / "pulse"
@@ -48,9 +48,10 @@ def collect_in(
     project_label="Demo App",
     labels_content=None,
     git_subfolder=False,
+    folder="demo",
 ):
     project, pulse, vault = make_environment(
-        root, notes, claude, project_label, labels_content
+        root, notes, claude, project_label, labels_content, folder
     )
     start_dir = project
     if git_subfolder:
@@ -130,6 +131,42 @@ def test_unmapped_folder_uses_its_folder_name():
             labels_content="mappings: {}" + "\n",
         )
         assert result["project"] == "demo"
+
+
+def test_project_name_is_worked_out_like_the_digest_does():
+    for folder, labels_content, label in (
+        (".dotfiles", "mappings:\n", "dotfiles"),
+        ("app [v2]", "mappings:\n", "app v2"),
+        ("web-app", "mappings:\n  web-app: Client/API\n", "Client API"),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = collect_in(
+                tmp,
+                {"2026-11-21": ["Rule: Keep functions small."]},
+                project_label=label,
+                labels_content=labels_content,
+                folder=folder,
+            )
+            assert result["project"] == label, result["project"]
+            assert len(result["rules"]) == 1, result
+
+
+def test_mapped_subfolder_of_a_repository_uses_its_own_label():
+    with tempfile.TemporaryDirectory() as tmp:
+        result = collect_in(
+            tmp,
+            {"2026-11-21": ["Rule: Keep functions small."]},
+            project_label="API",
+            labels_content="mappings:\n  src: API\n",
+            git_subfolder=True,
+        )
+        assert result["project"] == "API"
+        assert os.path.samefile(result["project_dir"], str(Path(tmp) / "demo"))
+
+
+def test_windows_path_matches_a_forward_slash_pattern():
+    labels = {"path_patterns": [{"regex": "clients/acme", "label": "Acme"}]}
+    assert rules.digest_label("C:\\clients\\acme\\src", "acme", labels) == "Acme"
 
 
 def test_missing_project_block_lists_available_labels():
