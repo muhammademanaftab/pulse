@@ -22,6 +22,14 @@ Credentials live in `~/.pulse/.env` (written by skills/setup/install.py):
     CONVEX_URL=https://<deployment>.convex.site   # the .site URL, not .cloud
     CONVEX_TOKEN=<the deployment's INGEST_TOKEN>
 
+Each event is saved to `~/.pulse/outbox/<event_id>.json` just before it is sent and
+deleted once the server has accepted it, so a turn is not lost when the network or
+the server is down. The file is exactly what would be sent: already redacted and
+truncated. The folder is 0700 and its files 0600. After a successful send the hook
+retries up to 5 older files. It deletes a file unsent if the server answers 400 or
+413, if its folder is now in the ignore list, if it is not valid JSON, or, oldest
+first, when the outbox passes 50 MB. Uninstalling Pulse leaves the outbox in place.
+
 Local-first to install and dependency-free: standard library only, no pip
 install. Never raises into the session: all work is wrapped, failures are logged
 to ~/.pulse/capture.log, and the hook always exits 0 with no stdout. If the env
@@ -35,13 +43,22 @@ import os
 import re
 import subprocess
 import sys
+import time
+from contextlib import suppress
 from datetime import datetime, timezone
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 ENV_FILE = os.path.expanduser("~/.pulse/.env")
 IGNORE_FILE = os.path.expanduser("~/.pulse/ignore")
 LOG_FILE = os.path.expanduser("~/.pulse/capture.log")
+OUTBOX_DIR = os.path.expanduser("~/.pulse/outbox")
 MAX_LOG_BYTES = 5 * 1024 * 1024
+MAX_OUTBOX_BYTES = 50 * 1024 * 1024
+MAX_BACKLOG_SENDS = 5
+BACKLOG_SECONDS = 5
+POST_TIMEOUT_SECONDS = 5
+NEVER_ACCEPTED_STATUSES = {400, 413}
 MAX_FIELD_CHARS = 100_000
 DEFAULT_SOURCE = "claude-code"
 SYNTHETIC_MODEL = "<synthetic>"
@@ -391,11 +408,100 @@ def post_event(url: str, token: str, payload: dict) -> None:
         },
         method="POST",
     )
-    with urlopen(req, timeout=10) as resp:
+    with urlopen(req, timeout=POST_TIMEOUT_SECONDS) as resp:
         log(
-            f"sent prompt={len(payload['message'])}c "
+            f"sent prompt={len(payload.get('message') or '')}c "
             f"response={len(payload.get('response') or '')}c status={resp.status}"
         )
+
+
+def remove_file(path: str) -> None:
+    with suppress(OSError):
+        os.remove(path)
+
+
+def outbox_files() -> list[tuple[int, str, int]]:
+    files = []
+    with suppress(OSError):
+        for name in os.listdir(OUTBOX_DIR):
+            path = os.path.join(OUTBOX_DIR, name)
+            with suppress(OSError):
+                info = os.stat(path)
+                files.append((info.st_mtime_ns, path, info.st_size))
+    return sorted(files)
+
+
+def save_to_outbox(payload: dict) -> str:
+    path = os.path.join(OUTBOX_DIR, f"{payload['event_id']}.json")
+    partial = os.path.join(OUTBOX_DIR, f"{payload['event_id']}.{os.getpid()}.tmp")
+    try:
+        os.makedirs(OUTBOX_DIR, mode=0o700, exist_ok=True)
+        fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        os.replace(partial, path)
+    except OSError as e:
+        log(f"could not save the event to the outbox: {type(e).__name__} {e.strerror}")
+        remove_file(partial)
+    return path
+
+
+def trim_outbox() -> None:
+    files = outbox_files()
+    excess = sum(size for _, _, size in files) - MAX_OUTBOX_BYTES
+    for _, path, size in files:
+        if excess <= 0:
+            return
+        log("outbox is full, deleted its oldest event")
+        remove_file(path)
+        excess -= size
+
+
+def deliver(url: str, token: str, payload: dict, path: str) -> str:
+    try:
+        post_event(url, token, payload)
+    except HTTPError as e:
+        if e.code not in NEVER_ACCEPTED_STATUSES:
+            log(f"POST failed: HTTP {e.code}")
+            return "failed"
+        log(f"POST refused for good: HTTP {e.code}, event dropped")
+        remove_file(path)
+        return "refused"
+    except Exception as e:
+        log(f"POST failed: {type(e).__name__} {getattr(e, 'reason', '')}".rstrip())
+        return "unreachable"
+    remove_file(path)
+    return "delivered"
+
+
+def send_backlog(url: str, token: str, started: float) -> None:
+    sends = 0
+    for _, path, _ in outbox_files():
+        if sends == MAX_BACKLOG_SENDS or time.monotonic() - started >= BACKLOG_SECONDS:
+            return
+        if not path.endswith(".json"):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                payload = json.load(f)
+        except OSError:
+            continue
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict):
+            log("deleted an outbox file that is not a valid event")
+            remove_file(path)
+            continue
+        if is_ignored_folder(payload.get("project_path", "")):
+            remove_file(path)
+            continue
+        sends += 1
+        outcome = deliver(url, token, payload, path)
+        if outcome == "unreachable":
+            return
+        if outcome == "failed":
+            with suppress(OSError):
+                os.utime(path)
 
 
 def claude_code_folder(hook_input: dict) -> str:
@@ -482,10 +588,11 @@ def main(argv: list[str] | None = None) -> None:
     if payload is None:
         return
 
-    try:
-        post_event(url, token, payload)
-    except Exception as e:
-        log(f"POST failed: {e}")
+    path = save_to_outbox(payload)
+    trim_outbox()
+    started = time.monotonic()
+    if deliver(url, token, payload, path) == "delivered":
+        send_backlog(url, token, started)
 
 
 if __name__ == "__main__":

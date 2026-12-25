@@ -50,6 +50,15 @@ your Convex deployment:
 - **Credentials on disk.** `~/.pulse/.env` holds `CONVEX_URL` and `CONVEX_TOKEN`
   and is written `0600` (owner read/write only). Captured data under `~/.pulse/`
   and any `.env` or `*.jsonl` are gitignored and must never be committed.
+- **Unsent turns on disk.** Each turn is saved to `~/.pulse/outbox/` just before it is
+  sent and deleted once your deployment has accepted it. If the send fails, the file
+  stays and a later turn retries it. The file holds exactly what would be sent: the
+  fields listed above, with the prompt and response already redacted and truncated.
+  It is not encrypted. The folder is `0700` and its files `0600` (owner only; Windows
+  uses the permissions of your user folder instead). The outbox is capped at 50 MB,
+  oldest files deleted first. A turn the server refuses for good (HTTP 400 or 413) is
+  deleted too. Uninstalling Pulse leaves the outbox in `~/.pulse/`; delete the folder
+  yourself if you do not want to keep it.
 - **Size limits.** Fields are truncated before send and the backend rejects
   oversized bodies, so a single huge turn cannot wedge ingestion.
 
@@ -75,7 +84,9 @@ or empty list keeps capture enabled. If the list cannot be read, contains invali
 UTF-8 or has a non-absolute path, capture is skipped until the list is fixed; the
 log records a generic configuration error. Changes to this file take effect on
 the next hook invocation. After upgrading Pulse, re-run capture setup to update
-the installed hook. Previously captured events and notes are not deleted.
+the installed hook. Previously captured events and notes are not deleted. An unsent
+turn in `~/.pulse/outbox/` from a folder you have since added is deleted, not sent,
+when the hook next works through the outbox; until then the file stays on disk.
 
 ## Unattended runs
 
