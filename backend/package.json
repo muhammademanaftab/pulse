@@ -9,6 +9,6 @@
     "deploy": "convex deploy"
   },
   "dependencies": {
-    "convex": "^1.51.2"
+    "convex": "^1.52.0"
   }
 }
