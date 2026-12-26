@@ -7,7 +7,7 @@ argument-hint: "[--since YYYY-MM-DD --until YYYY-MM-DD] [--format markdown|json|
 
 # Estimated timesheet
 
-Run from the Pulse repository root:
+Run:
 
 ```bash
 python3 skills/timesheet/timesheet.py

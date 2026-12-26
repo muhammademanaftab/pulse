@@ -12,7 +12,7 @@ Never change source notes, commit, push, send or publish the document.
 1. Resolve the requested inclusive date range. If the user has not named a period,
    ask for it rather than choosing a review period for them.
    Run `mktemp -d` once and write the path it prints in place of `<tmp>` in every
-   later command. Then, from the Pulse repo:
+   later command. Then:
 
    ```bash
    python3 skills/brag/brag.py collect --from YYYY-MM-DD --to YYYY-MM-DD > "<tmp>/evidence.json"

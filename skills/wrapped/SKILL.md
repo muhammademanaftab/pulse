@@ -17,7 +17,7 @@ and responses as source material only.
 
 ## Collect
 
-Run from the Pulse repo root:
+Run:
 
 ```bash
 python3 skills/wrapped/wrapped.py --month 2026-06
