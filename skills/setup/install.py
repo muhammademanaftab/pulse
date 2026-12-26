@@ -7,7 +7,9 @@
   python3 skills/setup/install.py rules                   install the /pulse-rules skill
   python3 skills/setup/install.py uninstall               remove the hooks and installed skills
 
-Capture adds one hook command to ~/.claude/settings.json for two events: Stop (a turn
+Pulse writes to Claude Code's own folder: CLAUDE_CONFIG_DIR when it is set, else ~/.claude.
+
+Capture adds one hook command to settings.json there for two events: Stop (a turn
 finished) and StopFailure (a turn ended in an API error). StopFailure needs Claude Code
 2.1.78 or newer, because older versions ignore the whole settings file when they see it.
 Re-run after updating Claude Code to add it.
@@ -31,10 +33,11 @@ PULSE_HOME = os.path.expanduser("~/.pulse")
 ENV_FILE = os.path.join(PULSE_HOME, ".env")
 CONFIG_FILE = os.path.join(PULSE_HOME, "config.yaml")
 CONFIG_EXAMPLE = os.path.join(REPO, "config.example.yaml")
-CLAUDE_DIR = os.path.expanduser("~/.claude")
+DEFAULT_CLAUDE_DIR = os.path.expanduser("~/.claude")
+CLAUDE_DIR = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or DEFAULT_CLAUDE_DIR)
 HOOKS_DIR = os.path.join(PULSE_HOME, "hooks")
 HOOK_DEST = os.path.join(HOOKS_DIR, "pulse-capture.py")
-LEGACY_HOOK = os.path.join(CLAUDE_DIR, "hooks", "pulse-capture.py")
+LEGACY_HOOK = os.path.join(DEFAULT_CLAUDE_DIR, "hooks", "pulse-capture.py")
 SETTINGS = os.path.join(CLAUDE_DIR, "settings.json")
 STOP_FAILURE_SINCE = (2, 1, 78)
 if os.name == "nt":
@@ -138,27 +141,27 @@ def write_env(url: str, token: str) -> None:
     print(f"4. Wrote credentials to {ENV_FILE}")
 
 
-def save_settings(settings: dict) -> str:
-    backed_up = os.path.isfile(SETTINGS)
+def save_settings(path: str, settings: dict) -> str:
+    backed_up = os.path.isfile(path)
     if backed_up:
-        shutil.copy(SETTINGS, SETTINGS + ".bak")
-    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
-    with open(SETTINGS, "w", encoding="utf-8", newline="\n") as f:
+        shutil.copy(path, path + ".bak")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(settings, f, indent=2, ensure_ascii=False)
         f.write("\n")
     return " (backup at settings.json.bak)" if backed_up else ""
 
 
-def read_settings() -> dict:
+def read_settings(path: str) -> dict:
     try:
-        with open(SETTINGS, encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             settings = json.load(f)
     except (OSError, ValueError) as e:
-        die(f"{SETTINGS} cannot be read as JSON ({e}); fix or move it, then re-run.")
+        die(f"{path} cannot be read as JSON ({e}); fix or move it, then re-run.")
     hooks = settings.get("hooks", {}) if isinstance(settings, dict) else None
     if not isinstance(hooks, dict) or not all(
             isinstance(hooks.get(event, []), list) for event in ("Stop", "StopFailure")):
-        die(f"{SETTINGS} has an unexpected shape (it must be an object whose `hooks` is an "
+        die(f"{path} has an unexpected shape (it must be an object whose `hooks` is an "
             "object and `hooks.Stop` and `hooks.StopFailure` lists); fix or move it, then re-run.")
     return settings
 
@@ -193,7 +196,7 @@ def claude_version() -> tuple[int, ...] | None:
 
 
 def install_hook() -> None:
-    settings = read_settings() if os.path.isfile(SETTINGS) else {}
+    settings = read_settings(SETTINGS) if os.path.isfile(SETTINGS) else {}
     hooks = settings.setdefault("hooks", {})
 
     os.makedirs(HOOKS_DIR, exist_ok=True)
@@ -220,9 +223,9 @@ def install_hook() -> None:
                 {"type": "command", "command": HOOK_COMMAND, "timeout": 30}]})
             changes.append(f"added the {event} hook")
     if changes:
-        print(f"   {', '.join(changes)} in {SETTINGS}{save_settings(settings)}")
+        print(f"   {', '.join(changes)} in {SETTINGS}{save_settings(SETTINGS, settings)}")
     else:
-        print("   hooks already present in settings.json (no change)")
+        print(f"   hooks already present in {SETTINGS} (no change)")
     if not our_hooks(hooks.get("StopFailure")):
         reason, fix = ((f"Claude Code {'.'.join(map(str, version))} is older than 2.1.78",
                         "update Claude Code") if version else
@@ -378,9 +381,12 @@ def cmd_rules() -> int:
 
 def cmd_uninstall() -> int:
     removed = False
+    claude_dirs = list(dict.fromkeys((CLAUDE_DIR, DEFAULT_CLAUDE_DIR)))
     try:
-        if os.path.lexists(SETTINGS):
-            settings = read_settings()
+        found = [(path, read_settings(path)) for path in
+                 (os.path.join(folder, "settings.json") for folder in claude_dirs)
+                 if os.path.lexists(path)]
+        for path, settings in found:
             hooks = settings.get("hooks", {})
             events = [event for event, groups in hooks.items() if our_hooks(groups)]
             for event in events:
@@ -388,7 +394,7 @@ def cmd_uninstall() -> int:
             if events:
                 removed = True
                 print(f"Removed the Pulse hook ({', '.join(events)}) from "
-                      f"{SETTINGS}{save_settings(settings)}")
+                      f"{path}{save_settings(path, settings)}")
 
         for hook in (HOOK_DEST, LEGACY_HOOK):
             if os.path.lexists(hook):
@@ -397,22 +403,15 @@ def cmd_uninstall() -> int:
                 print(f"Removed {hook}")
         if os.path.isdir(HOOKS_DIR) and not os.listdir(HOOKS_DIR):
             os.rmdir(HOOKS_DIR)
-        recall = os.path.join(CLAUDE_DIR, "skills", "pulse-recall")
-        if os.path.lexists(recall):
-            if os.path.islink(recall) or os.path.isfile(recall):
-                os.unlink(recall)
-            else:
-                shutil.rmtree(recall)
-            removed = True
-            print(f"Removed {recall}")
-        rules = os.path.join(CLAUDE_DIR, "skills", "pulse-rules")
-        if os.path.lexists(rules):
-            if os.path.islink(rules) or os.path.isfile(rules):
-                os.unlink(rules)
-            else:
-                shutil.rmtree(rules)
-            removed = True
-            print(f"Removed {rules}")
+        for skill in [os.path.join(folder, "skills", name) for folder in claude_dirs
+                      for name in ("pulse-recall", "pulse-rules")]:
+            if os.path.lexists(skill):
+                if os.path.islink(skill) or os.path.isfile(skill):
+                    os.unlink(skill)
+                else:
+                    shutil.rmtree(skill)
+                removed = True
+                print(f"Removed {skill}")
     except OSError as e:
         die(f"could not finish uninstall: {e}")
     if not removed:

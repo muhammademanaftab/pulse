@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
@@ -27,7 +28,7 @@ def installation(version=(2, 1, 78)):
         root = Path(root)
         claude = root / "a b" / ".claude"
         pulse = root / ".pulse"
-        with patch.multiple(setup, CLAUDE_DIR=str(claude),
+        with patch.multiple(setup, CLAUDE_DIR=str(claude), DEFAULT_CLAUDE_DIR=str(claude),
                             HOOKS_DIR=str(pulse / "hooks"),
                             HOOK_DEST=str(pulse / "hooks" / "pulse-capture.py"),
                             LEGACY_HOOK=str(claude / "hooks" / "pulse-capture.py"),
@@ -376,6 +377,43 @@ def test_uninstall_removes_pulse_rules_skill():
         write(rules / "SKILL.md", "synthetic rules skill")
         uninstall()
         assert not rules.exists()
+
+
+def run_installer(home, *args, config_dir=None):
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONIOENCODING": "utf-8"}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    if config_dir is not None:
+        env["CLAUDE_CONFIG_DIR"] = config_dir
+    done = subprocess.run([sys.executable, str(REPO / "skills" / "setup" / "install.py"), *args],
+                          cwd=str(home), env=env, capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def test_claude_config_dir_is_where_skills_are_installed():
+    for value, folder in (("~/my claude", "my claude"), ("", ".claude"), (None, ".claude")):
+        with tempfile.TemporaryDirectory() as home:
+            out = run_installer(home, "recall", config_dir=value)
+            dest = Path(home) / folder / "skills" / "pulse-recall" / "SKILL.md"
+            assert dest.is_file() and folder in out, out
+            assert [p.name for p in Path(home).iterdir()] == [folder]
+
+
+def test_uninstall_cleans_the_default_folder_and_claude_config_dir():
+    with tempfile.TemporaryDirectory() as home:
+        folders = [Path(home) / ".claude", Path(home) / "work"]
+        for folder in folders:
+            write(folder / "settings.json", json.dumps({"hooks": {"Stop": [our_group()]}}))
+            write(folder / "skills" / "pulse-rules" / "SKILL.md", "synthetic rules skill")
+        write(folders[0] / "hooks" / "pulse-capture.py", "synthetic capture script")
+        out = run_installer(home, "uninstall", config_dir=str(folders[1]))
+        for folder in folders:
+            settings = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
+            assert settings == {"hooks": {"Stop": []}}, folder
+            assert (folder / "settings.json").as_posix() in out.replace("\\", "/"), out
+            assert not (folder / "skills" / "pulse-rules").exists()
+        assert not (folders[0] / "hooks" / "pulse-capture.py").exists()
+        assert "nothing to remove" in run_installer(home, "uninstall", config_dir=str(folders[1]))
 
 
 def main() -> int:
