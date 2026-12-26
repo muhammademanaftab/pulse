@@ -34,13 +34,17 @@ SKILL file.
    `today`), else `yesterday`. If the argument is `pending`, follow
    "Catch up on every pending day" below, which runs these steps once per date.
 
-2. **Get the prepared buckets** (fetches the whole day's rows from Convex via
+2. **Make a folder for this date's temporary files.** Run `mktemp -d` once and write
+   the path it prints in place of `<tmp>` in every later command for this date. A shell
+   variable would not last until the next command.
+
+   **Get the prepared buckets** (fetches the whole day's rows from Convex via
    `~/.pulse/.env`, applies the optional label map, buckets by project,
    drops trivial noise, and, if `~/.pulse/project-labels.yaml` has
    `noise_patterns`, folds scratch folders into the session's real project):
 
    ```bash
-   python3 skills/digest/digest.py fetch --date <date> > /tmp/pulse-digest.json
+   python3 skills/digest/digest.py fetch --date <date> > "<tmp>/digest.json"
    ```
 
    If it exits non-zero, report its message and stop. Never add `--force` unless
@@ -59,7 +63,7 @@ SKILL file.
    has only just started" and stop (`fetch --include-today` digests it anyway).
    Otherwise, if `event_count` is 0, write no note and make no commit; if
    `row_ids` is not empty (only trivial prompts), mark those rows processed
-   (`digest.py mark-processed --digest-json /tmp/pulse-digest.json`).
+   (`digest.py mark-processed --digest-json "<tmp>/digest.json"`).
    Report "no captured sessions for <date>" and stop. If `new_row_count` is 0
    and the note at `note_path` already exists, the day is already digested:
    report "nothing new for <date>" and stop. (A missing note is rebuilt from the
@@ -78,7 +82,7 @@ SKILL file.
    this date's note, which the overwrite would otherwise lose or reword):
 
    ```bash
-   python3 skills/digest/digest.py open-loops --note "<note_path>" > /tmp/pulse-loops.json
+   python3 skills/digest/digest.py open-loops --note "<note_path>" > "<tmp>/loops.json"
    ```
 
    **Then write the note at `note_path`** from both JSONs, using this skill's
@@ -91,13 +95,13 @@ SKILL file.
      heading from `digest.py render-block` so the project label is linked correctly
      (a project becomes `### [[Project]]` only if its note exists in `projects_dir`,
      else `### **Project**`); never hand-type a `[[wikilink]]`. Write the block's
-     bullets to a file first (with your file-writing tool, not `echo` or
+     bullets to `<tmp>/block.md` first (with your file-writing tool, not `echo` or
      `printf`: captured text can contain backticks and `$(...)` that a shell
      would run), then:
 
      ```bash
      python3 skills/digest/digest.py render-block --project "<project>" \
-       --projects-dir "<projects_dir>" --bullets-file /tmp/pulse-block.md
+       --projects-dir "<projects_dir>" --bullets-file "<tmp>/block.md"
      ```
 
      Each block starts with `- Outcome:`, then result bullets, then any
@@ -144,17 +148,17 @@ SKILL file.
    stop working on it and report what still fails (in a `pending` run, go on with
    "When a date fails" below).
 
-   - Lint: `python3 skills/digest/digest.py lint "<note_path>" --loops-json /tmp/pulse-loops.json`
-   - Coverage: `python3 skills/digest/digest.py coverage --digest-json /tmp/pulse-digest.json --note "<note_path>" --projects-dir "<projects_dir>"`
+   - Lint: `python3 skills/digest/digest.py lint "<note_path>" --loops-json "<tmp>/loops.json"`
+   - Coverage: `python3 skills/digest/digest.py coverage --digest-json "<tmp>/digest.json" --note "<note_path>" --projects-dir "<projects_dir>"`
    - Link health: `python3 skills/digest/digest.py check-links --vault "<notes_repo_dir>" --subfolder "<vault_subfolder first segment>"`
 
 7b. **Reviewer subagent (fidelity check, required before push).** The gates in
    step 7 check the note's *form*; they cannot tell whether the bullets are *true*.
    Dispatch a fresh subagent with the Agent tool to check that. Give it exactly:
    - the note you wrote (read `note_path` and paste its full contents), and
-   - the digest JSON `/tmp/pulse-digest.json` (the raw `buckets` with each event's
+   - the digest JSON `<tmp>/digest.json` (the raw `buckets` with each event's
      `prompt` and `response`), and
-   - the open-loops JSON `/tmp/pulse-loops.json`.
+   - the open-loops JSON `<tmp>/loops.json`.
 
    Tell it that `row_ids` also lists trivial rows ("ok", "thanks") that were left
    out of `buckets` on purpose, so an id with no event is not a missing row.
@@ -235,7 +239,7 @@ SKILL file.
    Only after that, mark the rows:
 
    ```bash
-   python3 skills/digest/digest.py mark-processed --digest-json /tmp/pulse-digest.json
+   python3 skills/digest/digest.py mark-processed --digest-json "<tmp>/digest.json"
    ```
 
    If the push fails or the SHAs differ, stop and do not mark: the rows stay
@@ -264,9 +268,9 @@ that still have unprocessed rows, so a day that failed or was missed is tried ag
    digest" and stop.
 
 2. Run steps 1 to 8 above in full for the first date, its push and its marking
-   included, then for the next date, and so on in the order printed. Fetch each date
-   again in its own step 2; never reuse a `/tmp` file from the date before. Where a
-   step says to stop, only that date stops.
+   included, then for the next date, and so on in the order printed. Each date
+   makes its own `<tmp>` folder in step 2 and fetches again; never use a file from the
+   folder of another date. Where a step says to stop, only that date stops.
 
    Right after the first step 2 that works, before writing anything, check that the
    folders this skill writes to have no uncommitted changes:

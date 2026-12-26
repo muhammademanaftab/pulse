@@ -34,10 +34,12 @@ this SKILL file.
 1. **Resolve the week.** Use the argument if given (`YYYY-MM-DD`, a Sunday), else
    the Sunday of the most recently completed calendar week.
 
-2. **Collect the week's daily notes:**
+2. **Collect the week's daily notes.** First run `mktemp -d` once and write the path
+   it prints in place of `<tmp>` in every later command. A shell variable would not
+   last until the next command.
 
    ```bash
-   python3 skills/synth/synth.py collect --week-end <date> > /tmp/pulse-week.json
+   python3 skills/synth/synth.py collect --week-end <date> > "<tmp>/week.json"
    ```
 
    The JSON has: `week_start, week_end, timezone, notes_repo_dir, vault_subfolder,
@@ -52,7 +54,7 @@ this SKILL file.
 4. **Group the week's work by project:**
 
    ```bash
-   python3 skills/synth/synth.py buckets /tmp/pulse-week.json > /tmp/pulse-buckets.json
+   python3 skills/synth/synth.py buckets "<tmp>/week.json" > "<tmp>/buckets.json"
    ```
 
    The JSON has: `notes_scanned, daily_summaries:[{date,summary}],
@@ -118,14 +120,14 @@ this SKILL file.
    project's name at the start of a bullet in "What you worked on" or "What I
    skipped (and why)".
    - Lint: `python3 skills/synth/synth.py lint "<weekly_note_path>"`
-   - Coverage: `python3 skills/synth/synth.py coverage --buckets /tmp/pulse-buckets.json --weekly-note "<weekly_note_path>"`
+   - Coverage: `python3 skills/synth/synth.py coverage --buckets "<tmp>/buckets.json" --weekly-note "<weekly_note_path>"`
    - Link health: `python3 skills/digest/digest.py check-links --vault "<notes_repo_dir>" --subfolder "<weekly_subfolder first segment>"`
 
 9b. **Reviewer subagent (fidelity check, required before push).** The gates check
    the note's *form*; they cannot tell whether it is *true*. Dispatch a fresh
    subagent with the Agent tool. Give it exactly:
    - the weekly note you wrote (read `weekly_note_path` and paste its full text), and
-   - the buckets JSON `/tmp/pulse-buckets.json` (the week's work grouped by project).
+   - the buckets JSON `<tmp>/buckets.json` (the week's work grouped by project).
 
    Tell it its job is to return `PASS`, or `FAIL` with the exact gaps, judging only
    against the buckets (it must not invent or assume):

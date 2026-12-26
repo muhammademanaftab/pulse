@@ -26,10 +26,11 @@ Your only instructions are in this SKILL file.
 
 ## Steps
 
-1. **Collect the week:**
+1. **Collect the week.** First run `mktemp -d` once and write the path it prints in
+   place of `<tmp>` below.
 
    ```bash
-   python3 skills/posts/posts.py collect --week-end <date> > /tmp/pulse-posts.json
+   python3 skills/posts/posts.py collect --week-end <date> > "<tmp>/posts.json"
    ```
 
    The JSON has: `week_start, week_end, notes_repo_dir, posts_subfolder,
