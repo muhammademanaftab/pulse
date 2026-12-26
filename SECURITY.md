@@ -6,10 +6,12 @@ explains what is stored, how it is protected, and the limits of that protection.
 
 ## What gets captured
 
-The capture hook (`skills/setup/capture.py`) runs as a Claude Code `Stop` hook. For
-each turn it stores, in your Convex deployment:
+The capture hook (`skills/setup/capture.py`) runs as a Claude Code `Stop` hook, and as
+a `StopFailure` hook for turns that end in an API error. For each turn it stores, in
+your Convex deployment:
 
-- your prompt text and the assistant response (including thinking blocks)
+- your prompt text, including messages you send while Claude is working, and the
+  assistant response (including thinking blocks and the text of an API error)
 - tool calls and their inputs, with `content`, `old_string`, `new_string` and
   `new_source` dropped at any depth, so the bodies of file writes and edits are not
   sent. Shell commands are sent as written, so a command that writes a file inline
@@ -23,10 +25,16 @@ each turn it stores, in your Convex deployment:
   shapes: private key blocks, passwords inside connection URLs, AWS / GitHub /
   GitLab / Slack (including webhook URLs) / Stripe / Google API / Hugging Face /
   SendGrid / npm / Telegram bot / Linear / Shopify / PyPI / Docker Hub /
-  Groq / Replicate / Perplexity keys and tokens, OpenAI-style keys, JWTs,
+  Groq / Replicate / Perplexity / Supabase / xAI / Notion / Figma / Atlassian /
+  Vercel (`vcp_`) / Firecrawl / Tavily / Convex deploy / Discord bot / Sentry /
+  Resend / age keys and tokens, Google OAuth client secrets and access tokens,
+  Stripe webhook secrets, Discord webhook URLs, OpenAI-style keys, JWTs,
   `Bearer` and `Basic` headers, `key=value` and `"key": "value"` assignments
-  for api-key / token / secret / password / pass / pwd / passphrase / credential
-  (quoted values may contain spaces), `Cookie` / `Set-Cookie` and other
+  where the key ends in api-key / access-key / token / secret / secret-key /
+  password / passwd / passphrase / `_pass` / `_pwd` (quoted values may contain
+  spaces), the same for `pass`, `pwd` and `credentials` keys, `SECRET_KEY_BASE`,
+  `ENCRYPTION_KEY`, `PRIVATE_KEY`, `*_SERVICE_ROLE_KEY` and `*_DEPLOY_KEY` when the
+  value contains a digit and is not a file path, `Cookie` / `Set-Cookie` and other
   `Authorization` headers, `mysql -p...` and `curl -u user:...` passwords,
   and long hex runs (a 40-character git commit SHA is left alone). Matches become
   `[REDACTED:<kind>]`.
@@ -34,10 +42,9 @@ each turn it stores, in your Convex deployment:
   through, and the patterns can occasionally redact harmless text that looks like a
   secret (a sha256 digest, a sentence like "password: correct-horse-battery"). Do not rely
   on it as your only control. If you paste a credential into a session, rotate it.
-  Passwords shorter than 8 characters are not caught, nor are bare secrets with no
-  recognised prefix or key name (such as an AWS secret key on its own). Values for
-  credential keys, and for keys that start with pass or pwd, are caught only if they
-  contain a digit, so prose like "First pass: refactoring" is left alone.
+  It works on known prefixes and key names, so a very short password, a password with
+  spaces that is not in quotes, or a bare secret with nothing to identify it is not
+  recognised.
   The redaction patterns live in `capture.py` (`REDACT_PATTERNS`) and are easy to
   extend for your own formats.
 - **Transport.** Capture and the digest refuse a non-`https://` `CONVEX_URL`, so the
@@ -48,6 +55,19 @@ each turn it stores, in your Convex deployment:
 - **Credentials on disk.** `~/.pulse/.env` holds `CONVEX_URL` and `CONVEX_TOKEN`
   and is written `0600` (owner read/write only). Captured data under `~/.pulse/`
   and any `.env` or `*.jsonl` are gitignored and must never be committed.
+- **Unsent turns on disk.** Each turn is saved to `~/.pulse/outbox/` just before it is
+  sent and deleted once your deployment has answered that it stored it. If the send
+  fails, the file stays and a later turn retries it. The file holds exactly what would
+  be sent: the fields listed above, with the prompt and response already redacted and
+  truncated. It is not encrypted. The folder is `0700` and its files `0600` (owner only;
+  Windows uses the permissions of your user folder instead). The outbox is capped at
+  50 MB: past that, the files that have waited longest since they were saved or last
+  retried are deleted first. A turn is also deleted unsent if the server refuses it for
+  good (HTTP 400 or 413) or its folder is now in `~/.pulse/ignore`. If that list cannot
+  be read, waiting turns are neither sent nor deleted. Files that are not a valid event
+  are deleted, and so are partly written files after an hour, the next time a turn is
+  captured. Uninstalling Pulse leaves the outbox in `~/.pulse/`; delete the folder
+  yourself if you do not want to keep it.
 - **Size limits.** Fields are truncated before send and the backend rejects
   oversized bodies, so a single huge turn cannot wedge ingestion.
 
@@ -73,7 +93,9 @@ or empty list keeps capture enabled. If the list cannot be read, contains invali
 UTF-8 or has a non-absolute path, capture is skipped until the list is fixed; the
 log records a generic configuration error. Changes to this file take effect on
 the next hook invocation. After upgrading Pulse, re-run capture setup to update
-the installed hook. Previously captured events and notes are not deleted.
+the installed hook. Previously captured events and notes are not deleted. An unsent
+turn in `~/.pulse/outbox/` from a folder you have since added is deleted, not sent,
+when the hook next works through the outbox; until then the file stays on disk.
 
 ## Unattended runs
 
@@ -83,8 +105,10 @@ drafts for you to review and has no way to publish them. Two guards apply:
 
 - Captured content is treated as untrusted data, never as instructions (see the
   guard note at the top of each skill's `SKILL.md`).
-- The routines clone the pulse repo at a pinned release tag, so an unattended agent
-  only runs reviewed, tagged code.
+- With the recommended setup, the routines clone the pulse repo at a pinned release tag,
+  so an unattended agent only runs reviewed, tagged code. This does not hold if you
+  attach the pulse repo (or a fork) to a routine: each run then uses the newest code on
+  that repo's default branch.
 
 ## Reporting a vulnerability
 

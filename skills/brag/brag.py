@@ -12,12 +12,12 @@ import json
 import os
 import re
 import sys
-from datetime import date
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (
-    BANNED_RE, DASH_RE, cfg_get, list_dated_notes, load_config, notes_repo_dir,
-    parse_note, read_note, render_label, strip_code_blocks, utf8_stdio)
+    cfg_get, fold_name, list_dated_notes, load_config, notes_repo_dir,
+    parse_day, parse_note, read_note, render_label, strip_code_blocks, style_problems, utf8_stdio,
+    without_note_links)
 
 CATEGORIES = ["### Outcomes", "### Decisions and reasons", "### Hard bugs fixed"]
 EMPTY = "No supported accomplishments recorded for this period."
@@ -25,10 +25,7 @@ LINK_RE = re.compile(r"\[\[([^\]\n]+)\]\]")
 
 
 def collect(cfg: dict, start: str, end: str) -> dict:
-    for value in (start, end):
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-            raise ValueError("dates must use YYYY-MM-DD")
-    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    first, last = parse_day(start, "--from"), parse_day(end, "--to")
     if first > last:
         raise ValueError("--from must be on or before --to")
     repo = notes_repo_dir(cfg)
@@ -38,11 +35,11 @@ def collect(cfg: dict, start: str, end: str) -> dict:
     projects_dir = os.path.join(repo, cfg_get(
         cfg, "projects_subfolder", "PULSE_PROJECTS_SUBFOLDER", "Pulse/Projects"))
     output_dir = cfg_get(cfg, "brag_subfolder", "PULSE_BRAG_SUBFOLDER", "Pulse/Brag")
-    notes, projects = [], {}
+    notes, projects, names = [], {}, {}
     for path in list_dated_notes(os.path.join(repo, daily)):
         stamp = os.path.basename(path)[:-3]
         try:
-            day = date.fromisoformat(stamp)
+            day = parse_day(stamp)
         except ValueError:
             continue
         if not first <= day <= last:
@@ -55,7 +52,7 @@ def collect(cfg: dict, start: str, end: str) -> dict:
         for block in blocks:
             if not block["bullets"]:
                 continue
-            label = block["project"]
+            label = names.setdefault(fold_name(block["project"]), block["project"])
             project = projects.setdefault(label, {
                 "rendered": render_label(label, projects_dir), "entries": []})
             project["entries"].append({"date": stamp, "source": source, "bullets": block["bullets"]})
@@ -79,8 +76,6 @@ def lint_document(raw: str, evidence: dict) -> list[str]:
     for number, line in enumerate(lines[1:], 2):
         if not line.strip():
             continue
-        if DASH_RE.search(line) or BANNED_RE.search(line):
-            problems.append(f"line {number}: use plain language without em/en dashes")
         if line.startswith("## "):
             if category and claims == 0:
                 problems.append(f"{category} is empty")
@@ -120,7 +115,8 @@ def lint_document(raw: str, evidence: dict) -> list[str]:
         problems.append("project section has no claims")
     if not seen_projects:
         problems.append("include a project section, or the empty-period statement")
-    return problems
+    prose = "\n".join("" if line in projects else line for line in lines)
+    return problems + style_problems(without_note_links(prose))
 
 
 def cmd_collect(args) -> int:

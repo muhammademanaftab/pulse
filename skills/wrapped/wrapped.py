@@ -16,8 +16,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
-from common import (LOOP_TAG_RE, TASK_RE, cfg_get, get_tz, h2_body, list_dated_notes,
-                    load_config, loop_text, notes_repo_dir, parse_note, read_note,
+from common import (cfg_get, fold_name, get_tz, h2_body, list_dated_notes, load_config,
+                    loop_id, notes_repo_dir, parse_day, parse_note, read_loop, read_note,
                     strip_code_blocks, utf8_stdio)
 
 KINDS = ("Outcome", "Decided", "Bug", "Rule", "Learned")
@@ -34,10 +34,8 @@ def resolve_period(month, year, today):
     if month is None:
         previous = today.replace(day=1) - timedelta(days=1)
         month = f"{previous.year:04d}-{previous.month:02d}"
-    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}", month):
-        raise ValueError("--month must be YYYY-MM")
     try:
-        start = date.fromisoformat(month + "-01")
+        start = parse_day(month + "-01")
     except ValueError:
         raise ValueError("--month must be a real YYYY-MM") from None
     return start, start.replace(day=calendar.monthrange(start.year, start.month)[1]), month
@@ -71,12 +69,13 @@ def collect(cfg, month=None, year=None, today=None):
         raise ValueError("wrapped_subfolder must stay inside the notes repo")
 
     sources, candidates, transitions = [], [], []
-    days, projects, loop_states = set(), {}, {}
+    days, projects, names, loop_states = set(), {}, {}, {}
     typed = dict.fromkeys(KINDS, 0)
-    loop_counts = dict.fromkeys(("first_seen_open", "first_seen_closed", "closed_after_open", "reopened"), 0)
+    loop_counts = dict.fromkeys(("first_seen_open", "first_seen_done", "first_seen_dropped",
+                                 "done_after_open", "dropped_after_open", "reopened"), 0)
     for path in list_dated_notes(os.path.join(repo, daily)):
         try:
-            day = date.fromisoformat(os.path.basename(path)[:-3])
+            day = parse_day(os.path.basename(path)[:-3])
         except ValueError:
             continue
         if not start <= day <= end or os.path.basename(os.path.dirname(path)) != day.isoformat()[:7]:
@@ -89,7 +88,7 @@ def collect(cfg, month=None, year=None, today=None):
         for block in blocks:
             if not block["bullets"]:
                 continue
-            label = block["project"]
+            label = names.setdefault(fold_name(block["project"]), block["project"])
             days.add(day)
             projects.setdefault(label, set()).add(day)
             for bullet in block["bullets"]:
@@ -99,25 +98,24 @@ def collect(cfg, month=None, year=None, today=None):
                     if kind == "Outcome":
                         candidates.append({**source, "project": label, "text": content.strip()})
         for line in (h2_body(text, "## Open loops") or "").splitlines():
-            task = TASK_RE.match(line)
-            if not task:
+            item = read_loop(line)
+            if not item:
                 continue
-            tag = LOOP_TAG_RE.search(task.group(2))
-            project = tag.group("project").strip() if tag else None
-            since = tag.group("since") if tag else None
-            item = loop_text(line)
-            key = (project, item, since)
-            closed = task.group(1).lower() == "x"
+            key = (*loop_id(item), item["since"])
+            state = item["state"]
             previous = loop_states.get(key)
             event = None
             if previous is None:
-                event = "first_seen_closed" if closed else "first_seen_open"
-            elif previous != closed:
-                event = "closed_after_open" if closed else "reopened"
-            loop_states[key] = closed
+                event = f"first_seen_{state}"
+            elif state == "open" and previous != "open":
+                event = "reopened"
+            elif state != "open" and previous == "open":
+                event = f"{state}_after_open"
+            loop_states[key] = state
             if event:
                 loop_counts[event] += 1
-                transitions.append({**source, "project": project, "text": item, "since": since, "event": event})
+                transitions.append({**source, "project": item["project"], "text": item["text"],
+                                    "since": item["since"], "tag": item["tag"], "event": event})
 
     month_counts = Counter(day.isoformat()[:7] for day in days)
     weekday_counts = Counter(day.weekday() for day in days)
@@ -134,7 +132,7 @@ def collect(cfg, month=None, year=None, today=None):
         "days_by_month": by_month, "busiest_months": busiest(by_month),
         "days_by_weekday": by_weekday, "busiest_weekdays": busiest(by_weekday),
         "typed_bullets": typed, "outcome_candidates": candidates,
-        "loops": {**loop_counts, "last_seen_open": sum(not closed for closed in loop_states.values()),
+        "loops": {**loop_counts, "last_seen_open": sum(state == "open" for state in loop_states.values()),
                   "observations": transitions},
     }
 

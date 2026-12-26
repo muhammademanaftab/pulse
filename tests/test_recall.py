@@ -38,7 +38,8 @@ ROOT = vault()
 
 
 def search(*query, **kw) -> dict:
-    args = type("A", (), {"query": list(query), "vault": ROOT, "project": kw.get("project"),
+    args = type("A", (), {"query": list(query), "vault": kw.get("vault", ROOT),
+                          "project": kw.get("project"),
                           "type": kw.get("type"), "since": kw.get("since"),
                           "until": kw.get("until"), "limit": kw.get("limit", 20)})
     with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -74,7 +75,42 @@ def test_date_range_and_newest_first():
 def test_open_items_report_their_latest_state_once():
     hits = search("preview", "mobile", type=["open"])["hits"]
     loops = [h for h in hits if "state" in h]
-    assert len(loops) == 1 and loops[0]["state"] == "closed" and loops[0]["date"] == "2026-06-09", hits
+    assert len(loops) == 1 and loops[0]["state"] == "done" and loops[0]["date"] == "2026-06-09", hits
+
+
+def test_item_closed_with_parentheses_in_its_tag_is_not_still_open():
+    root = tempfile.mkdtemp()
+    folder = os.path.join(root, "Pulse", "Daily", "2026-06")
+    os.makedirs(folder)
+    for date, text in (("2026-06-02", GOOD), ("2026-06-09", DAY2.replace("done Jun 9)", "done Jun 9 (PR #42))"))):
+        with open(os.path.join(folder, f"{date}.md"), "w", encoding="utf-8") as f:
+            f.write(text)
+    hits = search("preview", "mobile", type=["open"], vault=root)["hits"]
+    loops = [h for h in hits if "state" in h]
+    assert [(h["date"], h["project"], h["state"]) for h in loops] == [("2026-06-09", "Web App", "done")], hits
+
+
+def test_an_item_is_reported_once_when_only_the_projects_case_changed():
+    root = tempfile.mkdtemp()
+    folder = os.path.join(root, "Pulse", "Daily", "2026-06")
+    os.makedirs(folder)
+    for date, text in (("2026-06-02", GOOD), ("2026-06-09", DAY2.replace("(Web App,", "(web app,"))):
+        with open(os.path.join(folder, f"{date}.md"), "w", encoding="utf-8") as f:
+            f.write(text)
+    loops = [h for h in search("preview", "mobile", type=["open"], vault=root)["hits"] if "state" in h]
+    assert [(h["date"], h["state"]) for h in loops] == [("2026-06-09", "done")], loops
+
+
+def test_dropped_items_are_not_reported_as_done():
+    root = tempfile.mkdtemp()
+    folder = os.path.join(root, "Pulse", "Daily", "2026-06")
+    os.makedirs(folder)
+    dropped = DAY2.replace("done Jun 9)", "dropped Jun 9: stale, no activity in 7 days)")
+    with open(os.path.join(folder, "2026-06-09.md"), "w", encoding="utf-8") as f:
+        f.write(dropped)
+    hit = search("preview", "mobile", type=["open"], vault=root)["hits"][0]
+    assert hit["state"] == "dropped", hit
+    assert hit["tag"] == "Web App, since Jun 2, dropped Jun 9: stale, no activity in 7 days", hit
 
 
 def test_no_match_returns_no_hits_and_stopwords_are_ignored():

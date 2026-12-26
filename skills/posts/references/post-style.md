@@ -39,6 +39,8 @@ has no thread worth posting, say so (see Quiet weeks).
 - No engagement bait: no "Agree?", "Thoughts?", "Comment below", no fake
   cliffhangers, no one-line-per-sentence padding to look longer.
 - No emoji walls. Zero is fine; never more than two.
+- Do not announce what comes next, stack short dramatic fragments, write aphorisms, or
+  open with fake candor ("Honestly?", "Here's the thing").
 - No em dashes. No AI vocabulary (`skills/shared/humanizer.md`).
 - LinkedIn and X use plain text only: no markdown, no `[[links]]`, no bold, no
   backticks. Their text is pasted straight into the site.

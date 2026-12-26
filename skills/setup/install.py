@@ -5,7 +5,12 @@
   python3 skills/setup/install.py notes --repo <path> --create   configure daily notes
   python3 skills/setup/install.py recall                  install the /pulse-recall skill
   python3 skills/setup/install.py rules                   install the /pulse-rules skill
-  python3 skills/setup/install.py uninstall               remove hooks and installed skills
+  python3 skills/setup/install.py uninstall               remove the hooks and installed skills
+
+Capture adds one hook command to ~/.claude/settings.json for two events: Stop (a turn
+finished) and StopFailure (a turn ended in an API error). StopFailure needs Claude Code
+2.1.78 or newer, because older versions ignore the whole settings file when they see it.
+Re-run after updating Claude Code to add it.
 """
 from __future__ import annotations
 
@@ -31,6 +36,7 @@ HOOKS_DIR = os.path.join(PULSE_HOME, "hooks")
 HOOK_DEST = os.path.join(HOOKS_DIR, "pulse-capture.py")
 LEGACY_HOOK = os.path.join(CLAUDE_DIR, "hooks", "pulse-capture.py")
 SETTINGS = os.path.join(CLAUDE_DIR, "settings.json")
+STOP_FAILURE_SINCE = (2, 1, 78)
 if os.name == "nt":
     _exe = getattr(sys, "_base_executable", None) or sys.executable
     _py, _hook = (p.replace("\\", "/") for p in (_exe, HOOK_DEST))
@@ -83,10 +89,14 @@ def deployment_ready() -> bool:
 def print_login_instructions() -> None:
     print(
         "\n3. Convex needs a one-time login (the only manual step).\n"
-        "   Run these in your terminal, then re-run this script:\n\n"
-        f"     cd {BACKEND}\n"
-        "     npx convex login\n"
-        "     npx convex dev --once --dev-deployment cloud\n")
+        "   Open a separate terminal window (it asks questions), run these, then re-run\n"
+        "   this script:\n\n"
+        f'     cd "{BACKEND}"\n'
+        "     npx convex dev --once --configure --dev-deployment cloud\n\n"
+        "   It logs you in through the browser, then asks for a project (and a team, if you\n"
+        "   have several). If you already have a Pulse project, even from a try that stopped\n"
+        "   halfway, choose the existing one. Otherwise create a new one and name it pulse.\n"
+        "   Answer no if it offers to set up Convex AI files.\n")
 
 
 def resolve_token() -> str:
@@ -139,37 +149,86 @@ def save_settings(settings: dict) -> str:
     return " (backup at settings.json.bak)" if backed_up else ""
 
 
-def install_hook() -> None:
-    settings = {}
-    if os.path.isfile(SETTINGS):
-        try:
-            settings = json.load(open(SETTINGS, encoding="utf-8"))
-        except Exception:
-            die(f"{SETTINGS} is not valid JSON; fix or move it, then re-run.")
-    hooks = settings.setdefault("hooks", {}) if isinstance(settings, dict) else None
-    stop = hooks.setdefault("Stop", []) if isinstance(hooks, dict) else None
-    if not isinstance(stop, list):
+def read_settings() -> dict:
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            settings = json.load(f)
+    except (OSError, ValueError) as e:
+        die(f"{SETTINGS} cannot be read as JSON ({e}); fix or move it, then re-run.")
+    hooks = settings.get("hooks", {}) if isinstance(settings, dict) else None
+    if not isinstance(hooks, dict) or not all(
+            isinstance(hooks.get(event, []), list) for event in ("Stop", "StopFailure")):
         die(f"{SETTINGS} has an unexpected shape (it must be an object whose `hooks` is an "
-            "object and `hooks.Stop` a list); fix or move it, then re-run.")
+            "object and `hooks.Stop` and `hooks.StopFailure` lists); fix or move it, then re-run.")
+    return settings
+
+
+def our_hooks(groups) -> list[dict]:
+    return [h for group in (groups if isinstance(groups, list) else []) if isinstance(group, dict)
+            for h in (group.get("hooks") if isinstance(group.get("hooks"), list) else [])
+            if isinstance(h, dict) and "pulse-capture.py" in str(h.get("command", ""))]
+
+
+def remove_our_hooks(hooks: dict, event: str) -> None:
+    kept_groups = []
+    for group in hooks[event]:
+        ours = our_hooks([group])
+        if ours:
+            group = {**group, "hooks": [h for h in group["hooks"] if h not in ours]}
+        if not ours or group["hooks"]:
+            kept_groups.append(group)
+    if kept_groups or event == "Stop":
+        hooks[event] = kept_groups
+    else:
+        del hooks[event]
+
+
+def claude_version() -> tuple[int, ...] | None:
+    try:
+        code, out, _ = run(["claude", "--version"], timeout=10)
+    except OSError:
+        return None
+    found = re.search(r"(\d+)\.(\d+)\.(\d+) \(Claude Code\)", out)
+    return tuple(int(n) for n in found.groups()) if code == 0 and found else None
+
+
+def install_hook() -> None:
+    settings = read_settings() if os.path.isfile(SETTINGS) else {}
+    hooks = settings.setdefault("hooks", {})
 
     os.makedirs(HOOKS_DIR, exist_ok=True)
     shutil.copy(os.path.join(HERE, "capture.py"), HOOK_DEST)
     os.chmod(HOOK_DEST, 0o755)
     print(f"5. Copied capture script to {HOOK_DEST}")
 
-    ours = [h for group in stop if isinstance(group, dict)
-            for h in (group.get("hooks") if isinstance(group.get("hooks"), list) else [])
-            if isinstance(h, dict) and "pulse-capture.py" in str(h.get("command", ""))]
-    if any(h.get("command") != HOOK_COMMAND for h in ours):
-        for h in ours:
-            h["command"] = HOOK_COMMAND
-        print(f"   updated the Stop hook command in {SETTINGS}{save_settings(settings)}")
-    elif ours:
-        print("   hook already present in settings.json (no change)")
+    version = claude_version()
+    too_old = version is not None and version < STOP_FAILURE_SINCE
+    changes = []
+    if too_old and our_hooks(hooks.get("StopFailure")):
+        remove_our_hooks(hooks, "StopFailure")
+        changes.append("removed the StopFailure hook (this Claude Code version ignores the "
+                       "whole settings file because of it)")
+    outdated = [h for groups in hooks.values() for h in our_hooks(groups)
+                if h["command"] != HOOK_COMMAND]
+    for h in outdated:
+        h["command"] = HOOK_COMMAND
+    if outdated:
+        changes.append("updated the hook command")
+    for event in ("Stop", "StopFailure") if version and not too_old else ("Stop",):
+        if not our_hooks(hooks.get(event)):
+            hooks.setdefault(event, []).append({"matcher": "", "hooks": [
+                {"type": "command", "command": HOOK_COMMAND, "timeout": 30}]})
+            changes.append(f"added the {event} hook")
+    if changes:
+        print(f"   {', '.join(changes)} in {SETTINGS}{save_settings(settings)}")
     else:
-        stop.append({"matcher": "", "hooks": [
-            {"type": "command", "command": HOOK_COMMAND, "timeout": 30}]})
-        print(f"   added the Stop hook to {SETTINGS}{save_settings(settings)}")
+        print("   hooks already present in settings.json (no change)")
+    if not our_hooks(hooks.get("StopFailure")):
+        reason, fix = ((f"Claude Code {'.'.join(map(str, version))} is older than 2.1.78",
+                        "update Claude Code") if version else
+                       ("could not read a version from `claude --version`", "make sure `claude` runs in this terminal"))
+        print(f"   {reason}, so turns that end in an API error won't be recorded; "
+              f"{fix} and run this again to add them")
     if os.path.isfile(LEGACY_HOOK) and not os.path.islink(LEGACY_HOOK):
         shutil.copy(os.path.join(HERE, "capture.py"), LEGACY_HOOK)
         print(f"   refreshed the older copy at {LEGACY_HOOK} (other settings files may still "
@@ -193,7 +252,9 @@ def verify(url: str, token: str) -> None:
         else:
             print(f"   warning: unexpected response: {body}")
     except Exception as e:
-        die(f"probe POST failed: {e}\n  Check CONVEX_URL is the .site URL and the token matches.")
+        die(f"probe POST failed: {e}\n  Check CONVEX_URL is the .site URL and the token matches.\n"
+            "  If the Convex setup stopped halfway, finish it in a separate terminal window, then "
+            f're-run:\n    cd "{BACKEND}"\n    npx convex dev --once')
 
 
 def cmd_capture() -> int:
@@ -319,33 +380,15 @@ def cmd_uninstall() -> int:
     removed = False
     try:
         if os.path.lexists(SETTINGS):
-            try:
-                with open(SETTINGS, encoding="utf-8") as f:
-                    settings = json.load(f)
-            except ValueError:
-                die(f"{SETTINGS} is not valid JSON; fix or move it, then re-run.")
-            hooks = settings.get("hooks", {}) if isinstance(settings, dict) else None
-            stop = hooks.get("Stop", []) if isinstance(hooks, dict) else None
-            if not isinstance(stop, list):
-                die(f"{SETTINGS} has an unexpected shape (it must be an object whose `hooks` is an "
-                    "object and `hooks.Stop` a list); fix or move it, then re-run.")
-            kept_groups = []
-            for group in stop:
-                entries = group.get("hooks") if isinstance(group, dict) else None
-                if not isinstance(entries, list):
-                    kept_groups.append(group)
-                    continue
-                kept = [h for h in entries if not (
-                    isinstance(h, dict) and "pulse-capture.py" in str(h.get("command", "")))]
-                if len(kept) == len(entries):
-                    kept_groups.append(group)
-                else:
-                    removed = True
-                    if kept:
-                        kept_groups.append({**group, "hooks": kept})
-            if removed:
-                settings["hooks"]["Stop"] = kept_groups
-                print(f"Removed the Pulse Stop hook from {SETTINGS}{save_settings(settings)}")
+            settings = read_settings()
+            hooks = settings.get("hooks", {})
+            events = [event for event, groups in hooks.items() if our_hooks(groups)]
+            for event in events:
+                remove_our_hooks(hooks, event)
+            if events:
+                removed = True
+                print(f"Removed the Pulse hook ({', '.join(events)}) from "
+                      f"{SETTINGS}{save_settings(settings)}")
 
         for hook in (HOOK_DEST, LEGACY_HOOK):
             if os.path.lexists(hook):

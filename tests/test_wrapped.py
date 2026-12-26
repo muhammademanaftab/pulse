@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -90,6 +91,14 @@ def test_ties_are_stable_and_project_totals_can_overlap():
         assert sum(p["day_count"] for p in got["projects"]) == 4 and got["recorded_work_days"] == 2, got
 
 
+def test_skill_names_every_loop_count_and_no_other():
+    with tempfile.TemporaryDirectory() as root:
+        note(root, "2026-06-02", work())
+        counts = set(collect(root)["loops"]) - {"observations"}
+    with open(os.path.join(REPO, "skills", "wrapped", "SKILL.md"), encoding="utf-8") as f:
+        assert set(re.findall(r"`(\w+_open|first_seen_\w+|closed_\w+|reopened)`", f.read())) == counts
+
+
 def test_loop_observations_deduplicate_repeats_and_keep_projects_separate():
     with tempfile.TemporaryDirectory() as root:
         loops = "## Open loops\n- [ ] Review. (Web App, since Jun 1)\n- [x] Earlier work. (API, since May 30)\n"
@@ -99,10 +108,43 @@ def test_loop_observations_deduplicate_repeats_and_keep_projects_separate():
         note(root, "2026-06-04", work() + loops + "\n```\n- [ ] Fake loop.\n```\n")
         got = collect(root)["loops"]
         assert {k: v for k, v in got.items() if k != "observations"} == {
-            "first_seen_open": 3, "first_seen_closed": 1, "closed_after_open": 1,
-            "reopened": 1, "last_seen_open": 3}, got
+            "first_seen_open": 3, "first_seen_done": 1, "first_seen_dropped": 0,
+            "done_after_open": 1, "dropped_after_open": 0, "reopened": 1, "last_seen_open": 3}, got
         assert len(got["observations"]) == 6 and got["observations"][4]["event"] == "first_seen_open", got
         assert all(event["note"].startswith("Pulse/Daily/") for event in got["observations"])
+
+
+def test_a_loop_closed_with_parentheses_in_its_tag_is_the_same_loop():
+    with tempfile.TemporaryDirectory() as root:
+        note(root, "2026-06-02", work() + "## Open loops\n- [ ] Load test. (Alerts, since Jun 2)\n")
+        note(root, "2026-06-05", work() + "## Open loops\n- [x] Load test. (Alerts, since June 2, done Jun 5 (PR #42))\n")
+        got = collect(root)["loops"]
+        assert got["last_seen_open"] == 0 and len(got["observations"]) == 2, got
+        assert {(o["project"], o["text"], o["since"]) for o in got["observations"]} == {("Alerts", "Load test.", "Jun 2")}
+
+
+def test_dropped_loops_are_counted_apart_from_done_ones():
+    with tempfile.TemporaryDirectory() as root:
+        note(root, "2026-06-02", work() + "## Open loops\n- [ ] Load test. (Alerts, since Jun 2)\n"
+             "- [ ] Review. (Alerts, since Jun 2)\n- [x] Old plan. (Web, since May 20, dropped Jun 2: replaced)\n")
+        note(root, "2026-06-09", work() + "## Open loops\n- [x] Load test. (Alerts, since Jun 2, done Jun 9)\n"
+             "- [x] Review. (Alerts, since Jun 2, dropped Jun 9: stale, no activity in 7 days)\n")
+        got = collect(root)["loops"]
+        assert {k: v for k, v in got.items() if k != "observations"} == {
+            "first_seen_open": 2, "first_seen_done": 0, "first_seen_dropped": 1,
+            "done_after_open": 1, "dropped_after_open": 1, "reopened": 0, "last_seen_open": 0}, got
+        last = got["observations"][-1]
+        assert last["event"] == "dropped_after_open", last
+        assert last["tag"] == "Alerts, since Jun 2, dropped Jun 9: stale, no activity in 7 days", last
+
+
+def test_projects_that_differ_only_by_case_are_counted_together():
+    with tempfile.TemporaryDirectory() as root:
+        note(root, "2026-06-02", work() + "## Open loops\n- [ ] Review. (Web App, since Jun 2)\n")
+        note(root, "2026-06-03", work("web app") + "## Open loops\n- [x] Review. (web app, since Jun 2, done Jun 3)\n")
+        got = collect(root)
+        assert [(p["project"], p["day_count"]) for p in got["projects"]] == [("Web App", 2)], got
+        assert got["loops"]["done_after_open"] == 1 and got["loops"]["last_seen_open"] == 0, got
 
 
 def test_empty_period_and_missing_repository():

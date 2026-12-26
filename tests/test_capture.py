@@ -10,16 +10,26 @@ Claude Code's transcript shape) and the redaction / truncation pass.
 """
 from __future__ import annotations
 
+import atexit
+import contextlib
 import importlib.util
 import io
 import json
 import ntpath
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
+
+FAKE_HOME = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, FAKE_HOME, ignore_errors=True)
+os.environ.update(HOME=FAKE_HOME, USERPROFILE=FAKE_HOME)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location(
@@ -100,15 +110,171 @@ def test_thinking_captured():
     assert "<thinking>" in response and "let me reason" in response, response
 
 
-def test_skips_pending_background_work():
-    path = write_transcript([
+def queue(operation, content=None) -> dict:
+    return {"type": "queue-operation", "operation": operation, "content": content}
+
+
+def queued(prompt, mode="prompt", **extra) -> dict:
+    return {"type": "attachment", "attachment": {
+        "type": "queued_command", "commandMode": mode, "prompt": prompt, **extra}}
+
+
+def tool_result(text) -> dict:
+    return user([{"type": "tool_result", "content": text}])
+
+
+def text(value) -> dict:
+    return {"type": "text", "text": value}
+
+
+NOTIFICATION = "<task-notification>\n<task-id>t1</task-id>\n</task-notification>"
+
+
+def extract(entries, *prompt_id):
+    path = write_transcript(entries)
+    try:
+        return cap.extract_from_transcript(path, *prompt_id)
+    finally:
+        os.unlink(path)
+
+
+def test_turn_with_a_task_still_running_is_captured():
+    prompt, response, model = extract([
         user("kick off background work"),
-        {"type": "queue-operation", "operation": "enqueue"},
-        assistant([{"type": "text", "text": "started"}]),
+        queue("enqueue", "something else"),
+        assistant([text("started")]),
     ])
-    prompt, response, model = cap.extract_from_transcript(path)
+    assert (prompt, response, model) == ("kick off background work", "started", "claude-test")
+
+
+def test_message_queued_during_a_tool_call_joins_the_prompt():
+    prompt, response, _ = extract([
+        user("continue"),
+        assistant([text("working"), {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]),
+        queue("enqueue", "also fix the login page"),
+        tool_result("ok"),
+        queued("also fix the login page"),
+        queue("remove", "also fix the login page"),
+        assistant([text("still working")]),
+        queued([text("and the footer"), {"type": "image", "source": {}}]),
+        assistant([text("both done")]),
+    ])
+    assert prompt == "continue\n\nalso fix the login page\n\nand the footer", prompt
+    assert "both done" in response and "login page" not in response, response
+
+
+def test_queued_text_the_user_did_not_type_is_not_stored():
+    prompt, response, _ = extract([
+        user("run it in the background"),
+        assistant([text("working")]),
+        queue("enqueue", NOTIFICATION),
+        queued(NOTIFICATION, mode="task-notification"),
+        queued(NOTIFICATION),
+        queued("sent by another mode", mode="other"),
+        queued("injected by a hook", isMeta=True),
+        {"type": "attachment", "attachment": {"type": "file", "prompt": "a file"}},
+        {"type": "attachment"},
+        assistant([text("all done")]),
+    ])
+    assert prompt == "run it in the background", prompt
+    assert "all done" in response and "task-notification" not in response, response
+
+
+def test_message_queued_during_the_final_answer_is_its_own_turn():
+    first = [user("one"), queue("enqueue", "two"), assistant([text("answer one")])]
+    assert extract(first)[:2] == ("one", "answer one")
+    second = first + [queue("dequeue"), user("two"), assistant([text("answer two")])]
+    assert extract(second)[:2] == ("two", "answer two")
+
+
+def test_message_queued_in_an_earlier_turn_stays_out_of_the_current_one():
+    prompt, _, _ = extract([
+        user("one"), assistant([text("working")]), queued("also this"), assistant([text("answer one")]),
+        user("two"), assistant([text("answer two")]),
+    ])
+    assert prompt == "two", prompt
+
+
+def test_unanswered_task_notification_is_skipped_until_it_is_answered():
+    entries = [
+        user("run it in the background"),
+        assistant([text("started")]),
+        queue("enqueue", NOTIFICATION),
+        queue("dequeue"),
+        user(NOTIFICATION),
+    ]
+    assert extract(entries) == (None, None, None)
+    prompt, response, _ = extract(entries + [assistant([text("finished")])])
+    assert prompt == "run it in the background", prompt
+    assert "started" in response and "finished" in response, response
+
+
+API_ERROR = {"type": "assistant", "isApiErrorMessage": True, "message": {
+    "model": "<synthetic>", "content": [{"type": "text", "text": "API Error: 529 overloaded"}]}}
+
+
+def test_failed_turn_keeps_the_prompt_the_partial_work_and_the_real_model():
+    partial = assistant([text("half of the work")], model="claude-real")
+    for entries in ([partial, API_ERROR], [API_ERROR, partial]):
+        prompt, response, model = extract([user("fix the bug")] + entries)
+        assert prompt == "fix the bug", prompt
+        assert "half of the work" in response and "529 overloaded" in response, response
+        assert model == "claude-real", model
+
+
+def test_turn_that_failed_before_any_answer_keeps_the_prompt():
+    for typed in ("fix the bug", "<command-name>/review</command-name>"):
+        prompt, response, model = extract([
+            user("earlier"), assistant([text("earlier answer")]), user(typed), API_ERROR])
+        assert prompt in ("fix the bug", "/review"), prompt
+        assert response == "API Error: 529 overloaded", response
+        assert model == "claude-code", model
+    assert extract([user("fix the bug")])[:2] == ("fix the bug", "")
+
+
+def typed(value, prompt_id) -> dict:
+    return {**user(value), "promptId": prompt_id}
+
+
+def test_failed_turn_is_found_by_its_id_when_the_next_prompt_is_already_written():
+    failed = [typed("earlier", "p0"), assistant([text("earlier answer")]),
+              typed("first", "p1"), queued("typed during a tool call"), API_ERROR]
+    following = [typed("second", "p2"), queued("typed later"), assistant([text("second answer")])]
+    expected = ("first\n\ntyped during a tool call", "API Error: 529 overloaded", "claude-code")
+    assert extract(failed + following, "p1") == expected
+    assert extract(failed + following[:1], "p1") == expected
+    assert extract(failed + following, "p2")[:2] == ("second\n\ntyped later", "second answer")
+
+
+def test_turn_with_its_own_id_on_later_entries_is_read_to_the_end():
+    entries = [typed("run it", "p1"), assistant([text("started")]),
+               {**tool_result("ok"), "promptId": "p1"}, typed(NOTIFICATION, "p2"),
+               assistant([text("finished")])]
+    for prompt_id in ("p1", "p2", "unknown", None):
+        prompt, response, _ = extract(entries, prompt_id)
+        assert prompt == "run it", (prompt_id, prompt)
+        assert "started" in response and "finished" in response, (prompt_id, response)
+
+
+def test_last_prompt_is_used_when_no_id_matches():
+    entries = [user("one"), assistant([text("answer one")]), user("two"), assistant([text("answer two")])]
+    for prompt_id in ("unknown", "", None):
+        assert extract(entries, prompt_id)[:2] == ("two", "answer two"), prompt_id
+    entries[2]["promptId"] = "p2"
+    assert extract(entries, None)[:2] == ("two", "answer two")
+
+
+def test_last_prompt_wins_when_two_share_an_id():
+    entries = [typed("one", "p1"), assistant([text("answer one")]),
+               typed("two", "p1"), assistant([text("answer two")])]
+    assert extract(entries, "p1")[:2] == ("two", "answer two")
+
+
+def test_hook_passes_its_prompt_id_to_the_transcript():
+    path = write_transcript([typed("first", "p1"), API_ERROR, typed("second", "p2")])
+    turn = cap.claude_code_turn({"transcript_path": path, "session_id": "s", "prompt_id": "p1"})
     os.unlink(path)
-    assert prompt is None and response is None and model is None, (prompt, response, model)
+    assert turn["prompt"] == "first", turn
 
 
 def test_non_ascii_transcript_on_non_utf8_locale():
@@ -735,6 +901,359 @@ def test_event_id_formula_is_pinned_and_uses_the_unredacted_turn():
             event = cap.capture("claude-code", claude_code_hook(root))
     assert event["event_id"] == cap.make_event_id(
         "fake-session", "deploy with " + FAKE_SECRET, "used " + FAKE_SECRET), event
+
+
+def test_half_an_emoji_does_not_lose_the_turn():
+    server = FakeServer(200)
+    with pulse_home(server) as root:
+        with contextlib.suppress(UnicodeEncodeError):
+            run_turn(root, "half \ud83d prompt", "half \ude00 answer")
+        assert len(server.sent) == 1, read_log()
+    turn = {"prompt": "a \ud83d b", "response": "c \ude00 d", "model": None, "session_id": "fake"}
+    with patch.object(cap, "get_git_info", return_value=("project", "user")):
+        event = cap.build_event("fake", "/work/app", turn)
+    json.dumps(event, ensure_ascii=False).encode("utf-8")
+    assert (event["message"], event["response"]) == ("a ? b", "c ? d"), event
+
+
+class FakeServer:
+    """Stands in for urlopen. Each answer is a status code, the body of a 200 or
+    an exception; the last one repeats."""
+
+    def __init__(self, *answers, on_request=lambda: None):
+        self.answers = list(answers)
+        self.on_request = on_request
+        self.sent = []
+        self.timeouts = []
+
+    def __call__(self, request, timeout=None):
+        self.sent.append(json.loads(request.data)["event_id"])
+        self.timeouts.append(timeout)
+        self.on_request()
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        body = b'{"ok": true, "id": "x"}'
+        if isinstance(answer, bytes):
+            answer, body = 200, answer
+        if answer >= 300:
+            raise HTTPError(request.full_url, answer, "refused", {}, None)
+        return contextlib.nullcontext(SimpleNamespace(status=answer, read=lambda: body))
+
+
+OFFLINE = URLError(ConnectionRefusedError("connection refused"))
+
+
+@contextlib.contextmanager
+def pulse_home(server):
+    with tempfile.TemporaryDirectory() as root:
+        with patch.object(cap, "OUTBOX_DIR", os.path.join(root, "outbox")), \
+                patch.object(cap, "LOG_FILE", os.path.join(root, "capture.log")), \
+                patch.object(cap, "IGNORE_FILE", os.path.join(root, "ignore")), \
+                patch.object(cap, "load_env", return_value=("https://example.invalid", "fake-ingest-token")), \
+                patch.object(cap, "get_git_info", return_value=("project", "user")), \
+                patch.object(cap, "urlopen", server):
+            yield root
+
+
+def run_turn(root, prompt="synthetic prompt", answer="synthetic reply") -> str:
+    transcript = os.path.join(root, "transcript.jsonl")
+    with open(transcript, "w", encoding="utf-8") as f:
+        for entry in (user(prompt), assistant([text(answer)])):
+            f.write(json.dumps(entry) + "\n")
+    hook = {"cwd": root, "session_id": "fake-session", "transcript_path": transcript}
+    with patch.object(cap.sys, "stdin", SimpleNamespace(
+            buffer=io.BytesIO(json.dumps(hook).encode("utf-8")))):
+        cap.main([])
+    return cap.make_event_id("fake-session", prompt, answer)
+
+
+def queue_files(*names, project_path="/work/app"):
+    os.makedirs(cap.OUTBOX_DIR, exist_ok=True)
+    for age, name in enumerate(reversed(names)):
+        path = os.path.join(cap.OUTBOX_DIR, name + ".json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"event_id": name, "message": "m", "response": "r", "project_path": project_path}, f)
+        os.utime(path, (1_000_000 - age, 1_000_000 - age))
+
+
+def outbox() -> list[str]:
+    return [os.path.basename(path)[:-len(".json")] for _, path, _ in cap.outbox_files()]
+
+
+def read_log() -> str:
+    with open(cap.LOG_FILE, encoding="utf-8") as f:
+        return f.read()
+
+
+def test_failed_post_keeps_the_redacted_turn_and_the_next_one_resends_it():
+    server = FakeServer(OFFLINE, 200)
+    with pulse_home(server) as root:
+        lost = run_turn(root, "deploy with " + FAKE_SECRET, "used " + FAKE_SECRET + " x" * cap.MAX_FIELD_CHARS)
+        assert outbox() == [lost], outbox()
+        with open(os.path.join(cap.OUTBOX_DIR, lost + ".json"), encoding="utf-8") as f:
+            stored = f.read()
+        assert FAKE_SECRET not in stored and "[REDACTED:token]" in stored
+        assert set(json.loads(stored)) == EVENT_FIELDS
+        assert json.loads(stored)["response"].endswith("[TRUNCATED]")
+        current = run_turn(root)
+        assert server.sent == [lost, current, lost], server.sent
+        assert outbox() == [], outbox()
+        assert set(server.timeouts) == {5}, server.timeouts
+
+
+def test_turn_is_on_disk_while_it_is_being_sent():
+    seen = []
+    with pulse_home(FakeServer(200, on_request=lambda: seen.append(outbox()))) as root:
+        current = run_turn(root)
+        assert seen == [[current]] and outbox() == [], (seen, outbox())
+
+
+def test_outbox_files_are_private_and_moved_into_place():
+    moves = []
+    real_replace = os.replace
+
+    def replace(source, target):
+        moves.append((os.path.basename(source), stat.S_IMODE(os.stat(source).st_mode)))
+        with open(source, encoding="utf-8") as f:
+            json.load(f)
+        real_replace(source, target)
+
+    with pulse_home(FakeServer(OFFLINE)) as root:
+        with patch.object(cap.os, "replace", replace):
+            current = run_turn(root)
+        assert len(moves) == 1 and not moves[0][0].endswith(".json"), moves
+        if os.name != "nt":
+            assert moves[0][1] == 0o600, moves
+            assert stat.S_IMODE(os.stat(cap.OUTBOX_DIR).st_mode) == 0o700
+        assert os.listdir(cap.OUTBOX_DIR) == [current + ".json"]
+
+
+def test_turn_is_sent_even_when_it_cannot_be_saved():
+    server = FakeServer(200)
+    with pulse_home(server) as root:
+        with open(cap.OUTBOX_DIR, "w", encoding="utf-8"):
+            pass
+        assert server.sent == [] and run_turn(root) == server.sent[0]
+    server = FakeServer(200)
+    with pulse_home(server) as root:
+        with patch.object(cap.json, "dump", side_effect=OSError(28, "No space left on device")):
+            run_turn(root)
+        assert len(server.sent) == 1 and os.listdir(cap.OUTBOX_DIR) == []
+
+
+def test_backlog_sends_the_five_oldest_after_the_current_turn():
+    server = FakeServer(200)
+    with pulse_home(server) as root:
+        queue_files("a", "b", "c", "d", "e", "f", "g")
+        current = run_turn(root)
+        assert server.sent == [current, "a", "b", "c", "d", "e"], server.sent
+        assert outbox() == ["f", "g"], outbox()
+
+
+def test_backlog_waits_when_the_current_turn_fails():
+    for answer in (OFFLINE, 401, 404, 500, 503):
+        server = FakeServer(answer)
+        with pulse_home(server) as root:
+            queue_files("a", "b")
+            current = run_turn(root)
+            assert server.sent == [current], (answer, server.sent)
+            assert outbox() == ["a", "b", current], (answer, outbox())
+
+
+def test_backlog_stops_at_an_event_that_gets_no_answer_and_moves_it_to_the_back():
+    for answer in (OFFLINE, TimeoutError("timed out"), ConnectionResetError("reset")):
+        server = FakeServer(200, answer)
+        with pulse_home(server) as root:
+            queue_files("a", "b")
+            current = run_turn(root)
+            assert server.sent == [current, "a"], server.sent
+            assert outbox() == ["b", "a"], outbox()
+            server.answers = [200]
+            current = run_turn(root)
+            assert server.sent[2:] == [current, "b", "a"], server.sent
+
+
+def test_only_the_reply_of_ingest_counts_as_delivered():
+    for body in (b"<html>Sign in</html>", b"", b"[]", b"null", b"\xff", b"{}", b'{"ok": false}', b'{"ok": 1}'):
+        with pulse_home(FakeServer(body)) as root:
+            current = run_turn(root)
+            assert outbox() == [current], (body, outbox())
+            assert "POST failed" in read_log() and "Sign in" not in read_log(), (body, read_log())
+        server = FakeServer(200, body)
+        with pulse_home(server) as root:
+            queue_files("a", "b")
+            run_turn(root)
+            assert outbox() == ["b", "a"], (body, outbox())
+
+
+def test_event_the_server_keeps_failing_moves_behind_the_others():
+    server = FakeServer(200, 500, 200)
+    with pulse_home(server) as root:
+        queue_files("bad", "b", "c", "d", "e", "f", "g")
+        current = run_turn(root)
+        assert server.sent == [current, "bad", "b", "c", "d", "e"], server.sent
+        assert outbox() == ["f", "g", "bad"], outbox()
+
+
+def test_event_the_server_will_never_accept_is_deleted():
+    for code in (400, 413):
+        server = FakeServer(200, code, 200)
+        with pulse_home(server) as root:
+            queue_files("bad", "good")
+            run_turn(root)
+            assert server.sent[1:] == ["bad", "good"] and outbox() == [], (server.sent, outbox())
+            assert str(code) in read_log(), read_log()
+        with pulse_home(FakeServer(code)) as root:
+            run_turn(root)
+            assert outbox() == [], outbox()
+
+
+def test_queued_event_from_a_folder_ignored_since_is_deleted_unsent():
+    server = FakeServer(200)
+    with pulse_home(server) as root:
+        private = os.path.join(root, "private")
+        queue_files("a", project_path=os.path.join(private, "app"))
+        with open(cap.IGNORE_FILE, "w", encoding="utf-8") as f:
+            f.write(private + "\n")
+        current = run_turn(root)
+        assert server.sent == [current] and outbox() == [], (server.sent, outbox())
+
+
+def test_waiting_turns_are_kept_when_the_ignore_list_cannot_be_checked():
+    for content in (b"relative/private", b"\xff", b"/private\x00folder", None):
+        def break_ignore_list():
+            if content is None:
+                os.makedirs(cap.IGNORE_FILE, exist_ok=True)
+            else:
+                with open(cap.IGNORE_FILE, "wb") as f:
+                    f.write(content)
+
+        server = FakeServer(200, on_request=break_ignore_list)
+        with pulse_home(server) as root:
+            queue_files("a", "b")
+            current = run_turn(root)
+            assert server.sent == [current] and outbox() == ["a", "b"], (content, server.sent, outbox())
+            assert "~/.pulse/ignore" in read_log(), read_log()
+
+
+def test_waiting_turn_with_an_uncheckable_folder_is_kept_and_does_not_block():
+    server = FakeServer(200)
+    with pulse_home(server) as root:
+        queue_files("a", project_path="")
+        queue_files("b")
+        with open(cap.IGNORE_FILE, "w", encoding="utf-8") as f:
+            f.write(os.path.join(root, "private") + "\n")
+        current = run_turn(root)
+        assert server.sent == [current, "b"] and outbox() == ["a"], (server.sent, outbox())
+
+
+def test_broken_outbox_files_are_deleted_and_do_not_block():
+    server = FakeServer(200)
+    with pulse_home(server) as root:
+        queue_files("a", "b", "c", "d", "good")
+        for name, content in (("a", b'{"event_id": "a'), ("b", b"\xff\xfe"), ("c", b"[]"),
+                              ("d", b'{"message": ' + b"[" * 200_000 + b"]" * 200_000 + b"}")):
+            path = os.path.join(cap.OUTBOX_DIR, name + ".json")
+            with open(path, "wb") as f:
+                f.write(content)
+            os.utime(path, (1, 1))
+        current = run_turn(root)
+        assert server.sent == [current, "good"] and outbox() == [], (server.sent, outbox())
+
+
+def test_half_written_file_is_never_sent():
+    server = FakeServer(200)
+    with pulse_home(server) as root:
+        queue_files("a")
+        os.rename(os.path.join(cap.OUTBOX_DIR, "a.json"), os.path.join(cap.OUTBOX_DIR, "a.1.tmp"))
+        os.utime(os.path.join(cap.OUTBOX_DIR, "a.1.tmp"))
+        current = run_turn(root)
+        assert server.sent == [current] and os.listdir(cap.OUTBOX_DIR) == ["a.1.tmp"], server.sent
+
+
+def test_partial_files_older_than_an_hour_are_deleted():
+    for answer in (200, OFFLINE):
+        with pulse_home(FakeServer(answer)) as root:
+            os.makedirs(cap.OUTBOX_DIR)
+            for name, age in (("old.1.tmp", 3700), ("new.1.tmp", 3500)):
+                path = os.path.join(cap.OUTBOX_DIR, name)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("{")
+                os.utime(path, (time.time() - age, time.time() - age))
+            run_turn(root)
+            left = os.listdir(cap.OUTBOX_DIR)
+            assert "new.1.tmp" in left and "old.1.tmp" not in left, (answer, left)
+
+
+def test_outbox_over_the_cap_deletes_the_oldest():
+    with pulse_home(FakeServer(OFFLINE)) as root:
+        queue_files("a", "b", "c")
+        size = os.path.getsize(os.path.join(cap.OUTBOX_DIR, "a.json"))
+        assert cap.MAX_OUTBOX_BYTES == 50 * 1024 * 1024
+        first = run_turn(root)
+        current_size = os.path.getsize(os.path.join(cap.OUTBOX_DIR, first + ".json"))
+        with patch.object(cap, "MAX_OUTBOX_BYTES", current_size + size):
+            assert run_turn(root) == first
+        assert outbox() == ["c", first], outbox()
+
+
+def test_no_backlog_send_starts_after_five_seconds():
+    clock = [100.0]
+
+    def three_seconds_pass():
+        clock[0] += 3
+
+    server = FakeServer(200, on_request=three_seconds_pass)
+    with pulse_home(server) as root:
+        queue_files("a", "b", "c")
+        with patch.object(cap.time, "monotonic", lambda: clock[0]):
+            current = run_turn(root)
+        assert server.sent == [current, "a"] and outbox() == ["b", "c"], (server.sent, outbox())
+
+
+def test_outbox_emptied_by_another_hook_does_not_raise():
+    for answer in (200, 500, 400):
+        def empty():
+            for name in os.listdir(cap.OUTBOX_DIR):
+                os.remove(os.path.join(cap.OUTBOX_DIR, name))
+
+        server = FakeServer(200, answer, on_request=lambda: len(server.sent) == 2 and empty())
+        with pulse_home(server) as root:
+            queue_files("a", "b", "c")
+            current = run_turn(root)
+            assert server.sent == [current, "a"] and outbox() == [], (server.sent, outbox())
+
+
+def test_log_holds_no_content_and_no_token():
+    leaky = ValueError("Invalid header value b'Bearer fake-ingest-token'")
+    for answer in (200, 400, 500, OFFLINE, leaky):
+        with pulse_home(FakeServer(answer)) as root:
+            run_turn(root)
+            logged = read_log()
+        for private in ("synthetic", "fake-ingest-token", "Bearer"):
+            assert private not in logged, (answer, logged)
+        assert logged.strip(), answer
+
+
+def test_real_process_keeps_an_unsent_turn_and_queues_nothing_unconfigured():
+    script = os.path.join(REPO, "skills", "setup", "capture.py")
+    for env_text, expected in (("CONVEX_URL=https://127.0.0.1:1\nCONVEX_TOKEN=fake\n", 1),
+                               ("CONVEX_URL=https://127.0.0.1:1\n", 0), (None, 0)):
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, ".pulse"))
+            if env_text:
+                with open(os.path.join(home, ".pulse", ".env"), "w", encoding="utf-8") as f:
+                    f.write(env_text)
+            env = {**os.environ, "HOME": home, "USERPROFILE": home}
+            if sys.version_info < (3, 10):
+                env.pop("PYTHONWARNINGS", None)
+            result = subprocess.run([sys.executable, script], env=env, capture_output=True, timeout=30,
+                                    input=json.dumps(claude_code_hook(home)).encode("utf-8"))
+            assert (result.returncode, result.stdout, result.stderr) == (0, b"", b""), result
+            folder = os.path.join(home, ".pulse", "outbox")
+            files = os.listdir(folder) if os.path.isdir(folder) else []
+            assert len(files) == expected, (env_text, files)
 
 
 def test_truncation():

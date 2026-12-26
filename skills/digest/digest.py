@@ -2,10 +2,11 @@
 """Pulse digester (L3): the one script the digest skill calls.
 
 Subcommands (run `digest.py <cmd> -h` for each):
+  pending       print the past days that still have unprocessed rows, oldest first
   fetch         pull a whole day's rows from Convex, bucket by project, print JSON
   render-block  render one Work-log project heading + bullets (correct linking)
   month-links   wire the dated note into its month hub + folder index (idempotent)
-  open-loops    list the previous note's open items to carry into this one
+  open-loops    list the previous note's open items to carry, and the items already in this one
   carry-forward after a backfill, bring every later note's Open loops in line with it
   lint          gate: note layout, typed bullets, open loops carried, no em dash
   coverage      gate: every digest bucket has a block in the note
@@ -26,16 +27,16 @@ import re
 import sys
 from collections import defaultdict
 from datetime import datetime, timedelta
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    BANNED_RE, DASH_RE, DATE_FILE_RE, LOOP_TAG_RE, TASK_RE, UNSAFE_LABEL_RE, cfg_get, get_tz, h2_body,
-    link_into_hubs, list_dated_notes, load_config, loop_text, notes_repo_dir, pulse_home,
-    read_note,
-    render_label, strip_code, strip_code_blocks, utf8_stdio,
-    load_labels, path_label, rx_search, strip_comment,
-    load_convex_env, convex_creds, canonical_project, is_noise_folder, clean_label,
+    DATE_FILE_RE, DAY, LOOP_TAG_RE, TASK_RE, cfg_get, fold_name, get_tz, h2_body, is_one_of,
+    link_into_hubs, list_dated_notes, load_config, loop_id, loop_items, loop_text, note_projects, notes_repo_dir,
+    pair_loops, parse_day, parse_note, pulse_home, read_loop, read_note, short_day,
+    render_label, strip_code, strip_code_blocks, style_problems, utf8_stdio,
+    load_labels, convex_creds, clean_label,
     resolve_labels, is_install_probe, row_id, normalize, fetch_convex_range)
 
 TRIVIAL_PROMPTS = {
@@ -44,6 +45,7 @@ TRIVIAL_PROMPTS = {
     "go ahead", "continue", "next", "done", "good", "perfect",
 }
 MARK_BATCH = 500
+ROWS_ARE_KEPT_DAYS = 30
 LINK_RE = re.compile(r"\[\[([^\]\|#]+)")
 SKIP_DIRS = {".git", ".obsidian", "node_modules", "__pycache__", ".trash"}
 
@@ -51,7 +53,7 @@ SECTIONS = ["## Summary", "## Work log", "## Open loops"]
 BLOCK_HEADING_RE = re.compile(
     r"^###\s+(?:\[\[(?P<link>[^\]#|]+)(?:[#|][^\]]*)?\]\]|\*\*(?P<bold>[^*]+)\*\*)\s*$")
 PREFIX_RE = re.compile(r"^- (\*\*)?(outcome|decided|bug|rule|learned|open|refs)(\*\*)?:", re.I)
-CLOSED_RE = re.compile(r",\s*(?:done [A-Z][a-z]{2} \d{1,2}|dropped [A-Z][a-z]{2} \d{1,2}:)")
+CLOSED_RE = re.compile(rf",\s*(?:done {DAY}|dropped {DAY}:)")
 
 
 def resolve_date(arg: str | None, tz) -> str:
@@ -60,8 +62,7 @@ def resolve_date(arg: str | None, tz) -> str:
         return (now - timedelta(days=1)).strftime("%Y-%m-%d")
     if arg == "today":
         return now.strftime("%Y-%m-%d")
-    datetime.strptime(arg, "%Y-%m-%d")
-    return arg
+    return parse_day(arg, "--date").isoformat()
 
 
 def is_noise(prompt: str) -> bool:
@@ -72,6 +73,45 @@ def is_noise(prompt: str) -> bool:
 def defer_today(date: str, now: datetime, include_today: bool) -> bool:
     """Before noon the day has barely started; leave its rows for the next run."""
     return not include_today and date == now.strftime("%Y-%m-%d") and now.hour < 12
+
+
+def day_rows(url: str, token: str, endpoint: str, date: str, tz) -> list[dict]:
+    start = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=tz)
+    start_ms, end_ms = int(start.timestamp() * 1000), int((start + timedelta(days=1)).timestamp() * 1000)
+    data = fetch_convex_range(url, token, start_ms, end_ms, urlopen, endpoint)
+    return data.get("rows", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+
+
+def cmd_pending(args) -> int:
+    url, token, error = convex_creds()
+    if error:
+        print(json.dumps({"error": error}), file=sys.stderr)
+        return 2
+    tz = get_tz(load_config())
+    now = datetime.now(tz)
+    dates, failed = [], False
+    for back in range(1, args.days + 1):
+        if len(dates) == args.limit:
+            break
+        date = (now - timedelta(days=back)).strftime("%Y-%m-%d")
+        try:
+            if day_rows(url, token, "unprocessed", date, tz):
+                dates.append(date)
+        except Exception as e:
+            failed = True
+            unreachable = isinstance(e, OSError) and not isinstance(e, HTTPError)
+            stopped = "; older days were not checked" if unreachable else ""
+            print(json.dumps({"error": f"fetch failed: {e}{stopped}", "date": date}), file=sys.stderr)
+            if unreachable:
+                break
+    for date in reversed(dates):
+        print(date)
+    return 1 if failed else 0
+
+
+def rows_may_be_deleted(date: str, now: datetime) -> bool:
+    started = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=now.tzinfo)
+    return now.timestamp() - started.timestamp() >= ROWS_ARE_KEPT_DAYS * 24 * 60 * 60
 
 
 def cmd_fetch(args) -> int:
@@ -88,14 +128,11 @@ def cmd_fetch(args) -> int:
         print(json.dumps({"error": error, "date": date}), file=sys.stderr)
         return 2
 
-    start = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=tz)
-    start_ms, end_ms = int(start.timestamp() * 1000), int((start + timedelta(days=1)).timestamp() * 1000)
     try:
-        data = fetch_convex_range(url, token, start_ms, end_ms, urlopen)
+        rows = day_rows(url, token, "all", date, tz)
     except Exception as e:
         print(json.dumps({"error": f"fetch failed: {e}", "date": date}), file=sys.stderr)
         return 1
-    rows = data.get("rows", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
 
     labels = load_labels(os.path.expanduser(
         cfg_get(cfg, "project_labels", None, os.path.join(pulse_home(), "project-labels.yaml"))))
@@ -119,6 +156,13 @@ def cmd_fetch(args) -> int:
              "response": e["response"], "id": e["id"]})
 
     note_dir = os.path.join(notes_repo, vault_subfolder, date[:7]) if notes_repo else ""
+    note_path = os.path.join(note_dir, f"{date}.md") if notes_repo else ""
+    if os.path.isfile(note_path) and rows_may_be_deleted(date, datetime.now(tz)) and not args.force:
+        print(json.dumps({"error": f"a note for {date} already exists and that day started {ROWS_ARE_KEPT_DAYS} or "
+                                   "more days ago, so the backend may have deleted some of its rows and a rebuilt "
+                                   "note could lose work. Nothing was changed. Only the user can ask for a rebuild.",
+                          "date": date}), file=sys.stderr)
+        return 2
     out = {
         "date": date,
         "timezone": cfg_get(cfg, "timezone", "PULSE_TZ", "UTC"),
@@ -127,7 +171,7 @@ def cmd_fetch(args) -> int:
         "projects_dir": os.path.join(notes_repo, projects_subfolder) if notes_repo else "",
         "hub_prefix": hub_prefix,
         "index_name": index_name,
-        "note_path": os.path.join(note_dir, f"{date}.md") if notes_repo else "",
+        "note_path": note_path,
         "event_count": len(events),
         "new_row_count": len(new_ids),
         "deferred_today": deferred,
@@ -182,13 +226,8 @@ def cmd_month_links(args) -> int:
     return link_into_hubs(args, "daily")
 
 
-def loop_items(body: str) -> dict[str, str]:
-    return {loop_text(ln): TASK_RE.match(ln).group(1).lower()
-            for ln in body.splitlines() if TASK_RE.match(ln)}
-
-
-def open_items(body: str) -> set[str]:
-    return {t for t, state in loop_items(body).items() if state == " "}
+def open_items(body: str) -> list[dict]:
+    return [item for item in loop_items(body) if item["state"] == "open"]
 
 
 def note_date(path: str) -> str | None:
@@ -217,7 +256,7 @@ def since_age(since: str, date: str) -> int | None:
     nd = datetime.strptime(date, "%Y-%m-%d")
     for year in range(nd.year, nd.year - 4, -1):
         try:
-            d = datetime.strptime(f"{since} {year}", "%b %d %Y")
+            d = datetime.strptime(f"{short_day(since)} {year}", "%b %d %Y")
         except ValueError:
             continue
         if d <= nd:
@@ -231,7 +270,8 @@ def cmd_open_loops(args) -> int:
         print(f"ERROR: --note must be a dated note (YYYY-MM-DD.md), got {args.note!r}", file=sys.stderr)
         return 1
     prev = previous_note(args.note)
-    out = {"previous_note": prev, "carry": [], "legacy_next": [], "closed_in_existing": []}
+    out = {"previous_note": prev, "carry": [], "legacy_next": [],
+           "open_in_existing": [], "closed_in_existing": []}
     if prev:
         text = strip_code_blocks(read_note(prev))
         loops = h2_body(text, "## Open loops")
@@ -248,37 +288,46 @@ def cmd_open_loops(args) -> int:
                     "since": tag.group("since") if tag else None,
                     "age_days": since_age(tag.group("since"), date) if tag else None})
     if os.path.isfile(args.note):
-        loops = loops_of(args.note)
-        out["closed_in_existing"] = [ln for ln in loops.splitlines()
-                                     if (t := TASK_RE.match(ln)) and t.group(1) != " "]
+        for ln in loops_of(args.note).splitlines():
+            if (t := TASK_RE.match(ln)):
+                out["open_in_existing" if t.group(1) == " " else "closed_in_existing"].append(ln)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
 
-def loop_key(line: str) -> tuple[str, str | None]:
-    tag = LOOP_TAG_RE.search(line)
-    return loop_text(line), tag.group("since") if tag else None
+def dated_loop_id(item: dict) -> tuple:
+    return (*loop_id(item), item["since"])
+
+
+def closed_under_an_old_label(items: list[dict], later: list[dict], projects: list[str]) -> set:
+    ids, later_ids = set(map(loop_id, items)), set(map(loop_id, later))
+    gone = [item for item in items if loop_id(item) not in later_ids]
+    new = [item for item in later if loop_id(item) not in ids]
+    closed = set()
+    for item in new:
+        def is_twin(other: dict) -> bool:
+            return (other["text"], other["since"]) == (item["text"], item["since"])
+        old_twins = list(filter(is_twin, gone))
+        only_renames = (not is_one_of(item["project"] or "", projects)
+                        and len(set(map(loop_id, old_twins))) >= len(list(filter(is_twin, new))))
+        if only_renames and all(twin["state"] != "open" for twin in old_twins):
+            closed.add(dated_loop_id(item))
+    return closed
 
 
 def edit_loops(path: str, add: list[str], closed: set) -> int:
     """Append `add` to a note's Open loops and drop its open items whose
-    (text, since) is in `closed`. Skips code fences, keeps line endings.
-    Returns how many items were dropped, or -1 if the note has no Open loops."""
+    (project, text, since) is in `closed`. Skips code fences, keeps line endings.
+    Returns how many items were dropped."""
     raw = open(path, encoding="utf-8", errors="replace", newline="").read()
     nl = "\r\n" if "\r\n" in raw else "\n"
-    lines, fenced, start = raw.splitlines(), False, None
-    for i, ln in enumerate(lines):
-        if ln.startswith("```"):
-            fenced = not fenced
-        elif not fenced and re.match(r"^## Open loops[ \t]*$", ln):
-            start = i
-            break
-    if start is None:
-        return -1
-    end = next((j for j in range(start + 1, len(lines)) if lines[j].startswith("## ")), len(lines))
+    lines = raw.splitlines()
+    unfenced = strip_code_blocks("\n".join(lines)).split("\n")
+    start = next(i for i, ln in enumerate(unfenced) if ln.rstrip().lower() == "## open loops")
+    end = next((j for j in range(start + 1, len(lines)) if unfenced[j].startswith("## ")), len(lines))
     body = [ln for ln in lines[start + 1:end] if ln.strip() and ln.strip() != "- None."]
     kept = [ln for ln in body
-            if not ((t := TASK_RE.match(ln)) and t.group(1) == " " and loop_key(ln) in closed)]
+            if not ((item := read_loop(ln)) and item["state"] == "open" and dated_loop_id(item) in closed)]
     if not add and len(kept) == len(body):
         return 0
     lines[start + 1:end] = [""] + (kept + add or ["- None."]) + ([""] if end < len(lines) else [])
@@ -293,30 +342,36 @@ def cmd_carry_forward(args) -> int:
         print(f"ERROR: --note must be an existing dated note, got {args.note!r}", file=sys.stderr)
         return 1
     later = [n for n in dated_notes(args.note) if note_date(n) > date]
-    tasks = [ln for ln in loops_of(args.note).splitlines() if TASK_RE.match(ln)]
-    pending = [ln for ln in tasks if TASK_RE.match(ln).group(1) == " "]
-    closed = {loop_key(ln) for ln in tasks if TASK_RE.match(ln).group(1) != " "}
+    projects = note_projects(read_note(args.note))
+    loops = loops_of(args.note)
+    items = loop_items(loops)
+    pending = [item for item in items if item["state"] == "open"]
+    every_item = [item for ln in loops.splitlines() if (item := read_loop(ln))]
+    closed = {dated_loop_id(item) for item in every_item if item["state"] != "open"}
     for note in later:
         if h2_body(strip_code_blocks(read_note(note)), "## Open loops") is None:
             print(f"OK {os.path.basename(note)} predates Open loops, skipped")
             continue
         present = loop_items(loops_of(note))
-        pending = [ln for ln in pending if loop_text(ln) not in present]
-        dropped = edit_loops(note, pending, closed)
+        matches = pair_loops(items, present)
+        pending = [item for item, match in zip(items, matches) if item in pending and not match]
+        dropped = edit_loops(note, [item["line"] for item in pending],
+                             closed | closed_under_an_old_label(every_item, present, projects))
         if pending:
-            print(f"CARRIED {len(pending)} item(s) into {note}")
-        if dropped > 0:
+            print(f"CARRIED {len(pending)} item(s) into {note}", *(item["line"] for item in pending), sep="\n  ")
+        if dropped:
             print(f"CLOSED {dropped} item(s) in {note}")
     if not later:
         print("OK no later note")
     return 0
 
 
-def lint_structure(text: str, path: str, closed: list[str] = ()) -> list[str]:
+def lint_structure(text: str, path: str, closed: list[str] = (), opened: list[str] = ()) -> list[str]:
     """See skills/digest/references/note-structure.md."""
     problems = []
     text = strip_code_blocks(text.lstrip())
-    h2s = [m.group(1).rstrip() for m in re.finditer(r"^(## .*)$", text, re.M)]
+    as_written = {s.lower(): s for s in SECTIONS}
+    h2s = [as_written.get(h.lower(), h) for h in (m.group(1).rstrip() for m in re.finditer(r"^(## .*)$", text, re.M))]
     for s in SECTIONS:
         if s not in h2s:
             problems.append(f"missing section: {s}")
@@ -337,9 +392,9 @@ def lint_structure(text: str, path: str, closed: list[str] = ()) -> list[str]:
     work = h2_body(text, "## Work log") or ""
     loops = h2_body(text, "## Open loops") or ""
     present = loop_items(loops)
-    open_loops = open_items(loops)
     prev = previous_note(path)
-    carried = open_items(loops_of(prev)) if prev else set()
+    carried = open_items(loops_of(prev)) if prev else []
+    kept = pair_loops(carried, present)
 
     blocks: list[tuple[str, str, list[str]]] = []
     for line in work.splitlines():
@@ -359,6 +414,7 @@ def lint_structure(text: str, path: str, closed: list[str] = ()) -> list[str]:
     if fm_block and fm_projects != [b[1] for b in blocks]:
         problems.append(f"frontmatter `projects:` must list each block once, in order, as written "
                         f"in its heading: expected {[b[1] for b in blocks]}, got {fm_projects}")
+    open_bullets: list[dict] = []
     for label, _, lines in blocks:
         where = f"block {label!r}"
         if not lines or not lines[0].startswith("- Outcome: "):
@@ -379,12 +435,20 @@ def lint_structure(text: str, path: str, closed: list[str] = ()) -> list[str]:
             if TASK_RE.match(ln):
                 problems.append(f"{where}: use `- Open: ...` in the Work log; checkboxes live "
                                 f"only in ## Open loops: {ln[:70]!r}")
-            if ln.startswith("- Open:") and ln[len("- Open:"):].strip() in carried:
-                problems.append(f"{where}: carried items stay in ## Open loops only, not as "
-                                f"`- Open:`: {ln[:70]!r}")
-            elif ln.startswith("- Open:") and ln[len("- Open:"):].strip() not in open_loops:
-                problems.append(f"{where}: `- Open:` item is not an open `- [ ]` item in "
-                                f"## Open loops (same text): {ln[:70]!r}")
+            if ln.startswith("- Open:"):
+                open_bullets.append({"line": ln, "text": ln[len("- Open:"):].strip(), "project": label,
+                                     "since": None, "state": "open"})
+
+    repeated = [item for item in open_bullets if loop_id(item) in map(loop_id, carried)]
+    for item in repeated:
+        problems.append(f"block {item['project']!r}: carried items stay in ## Open loops only, not as "
+                        f"`- Open:`: {item['line'][:70]!r}")
+    open_bullets = list({loop_id(item): item for item in open_bullets if item not in repeated}.values())
+    new_loops = [item for item in present if item["state"] == "open" and item not in kept]
+    for item, match in zip(open_bullets, pair_loops(open_bullets, new_loops)):
+        if not match:
+            problems.append(f"block {item['project']!r}: `- Open:` item is not an open `- [ ]` item in "
+                            f"## Open loops (same text and project): {item['line'][:70]!r}")
 
     items = [ln for ln in loops.splitlines() if ln.strip()]
     if not items:
@@ -402,19 +466,57 @@ def lint_structure(text: str, path: str, closed: list[str] = ()) -> list[str]:
             problems.append(f"## Open loops closed item needs `done Mon D` or `dropped Mon D: reason` "
                             f"in its tag: {ln[:70]!r}")
 
-    for item in sorted(carried - present.keys()):
-        problems.append(f"open loop from {os.path.basename(prev)} is missing; carry it with "
-                        f"its exact text (open, done, or dropped): {item[:70]!r}")
-    for ln in closed:
-        if present.get(loop_text(ln)) != "x":
-            problems.append(f"item already closed in this note must stay closed: {ln[:70]!r}")
+    for item, match in zip(carried, kept):
+        if not match:
+            problems.append(f"open loop from {os.path.basename(prev)} is missing; carry it with "
+                            f"its exact text (open, done, or dropped): {item['text'][:70]!r} "
+                            f"({item['project'] or 'no project tag'})")
+    already_open = loop_items("\n".join(opened))
+    for item, match in zip(already_open, pair_loops(already_open, present)):
+        if not match:
+            problems.append(f"item already open in this note is missing; write it with its exact "
+                            f"text (open, done, or dropped): {item['line'][:70]!r}")
+    already_closed = loop_items("\n".join(closed))
+    for item, match in zip(already_closed, pair_loops(already_closed, present)):
+        if not match or match["state"] == "open":
+            problems.append(f"item already closed in this note must stay closed: {item['line'][:70]!r}")
     return problems
+
+
+def lint_style(raw: str, path: str, closed: list[str]) -> list[str]:
+    prev = previous_note(path)
+    names = [block["project"] for block in parse_note(strip_code_blocks(raw))[1]]
+    names += note_projects(read_note(prev)) if prev else []
+    names += [item["project"] for item in loop_items("\n".join(closed)) if item["project"]]
+    return style_problems(without_project_labels(strip_code(strip_code_blocks(raw)), names), names)
+
+
+def without_project_labels(text: str, names: list[str]) -> str:
+    def without_name(quoted: re.Match) -> str:
+        return "" if is_one_of(quoted.group(1), names) else quoted.group(0)
+
+    fm = re.match(r"\s*---\n.*?\n---\n", text, re.S)
+    listed = re.search(r"^projects:.*?(?=^\S)", fm.group(0), re.M | re.S) if fm else None
+    if listed:
+        text = (text[:listed.start()] + re.sub(r'"([^"\n]*)"', without_name, listed.group(0))
+                + text[listed.end():])
+    section, lines = "", []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            section = line.strip().lower()
+        elif section == "## work log" and (heading := BLOCK_HEADING_RE.match(line)):
+            start, end = heading.span(heading.lastgroup)
+            line = line[:start] + line[end:]
+        elif section == "## open loops" and (tag := LOOP_TAG_RE.search(line)) and is_one_of(tag["project"], names):
+            line = line[:tag.start("project")] + line[tag.end("project"):]
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def cmd_lint(args) -> int:
     failed = False
     for note in args.notes:
-        problems = []
+        problems, closed, opened = [], [], []
         try:
             raw = open(note, encoding="utf-8").read()
         except Exception as e:
@@ -423,15 +525,10 @@ def cmd_lint(args) -> int:
             if not raw.lstrip().startswith("---"):
                 problems.append("missing YAML frontmatter")
             if not (args.allow_legacy and h2_body(raw, "## Open loops") is None):
-                closed = (json.load(open(args.loops_json, encoding="utf-8"))["closed_in_existing"]
-                          if args.loops_json else [])
-                problems += lint_structure(raw, note, closed)
-            for i, line in enumerate(strip_code_blocks(raw).splitlines(), 1):
-                body = strip_code(line)
-                if DASH_RE.search(body):
-                    problems.append(f"line {i}: em/en dash in body")
-                if (w := BANNED_RE.search(body)):
-                    problems.append(f"line {i}: AI-tell phrase {w.group(0)!r} (see humanizer.md)")
+                existing = json.load(open(args.loops_json, encoding="utf-8")) if args.loops_json else {}
+                closed, opened = existing.get("closed_in_existing", []), existing.get("open_in_existing", [])
+                problems += lint_structure(raw, note, closed, opened)
+            problems += lint_style(raw, note, closed + opened)
         if problems:
             failed = True
             print(f"FAIL {note}", file=sys.stderr)
@@ -465,23 +562,25 @@ def cmd_check_links(args) -> int:
     vault = os.path.abspath(os.path.expanduser(args.vault))
     scan_root = os.path.join(vault, args.subfolder) if args.subfolder else vault
     prefix = os.path.relpath(scan_root, vault).replace("\\", "/") + "/" if args.subfolder else ""
-    files, stem_to_rel = [], {}
+    files, every_file = [], []
     for dirpath, dirnames, filenames in os.walk(vault):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for fn in filenames:
-            if fn.endswith(".md"):
-                rel = os.path.relpath(os.path.join(dirpath, fn), vault).replace("\\", "/")
-                if rel.startswith(prefix):
-                    files.append(rel)
-                stem_to_rel.setdefault(os.path.splitext(fn)[0], rel)
+            rel = os.path.relpath(os.path.join(dirpath, fn), vault).replace("\\", "/")
+            every_file.append(rel)
+            if fn.endswith(".md") and rel.startswith(prefix):
+                files.append(rel)
+    index: dict[str, str] = {}
+    for spelling in (str, fold_name):
+        for name in (str, os.path.basename):
+            for rel in sorted(every_file):
+                index.setdefault(spelling(name(rel)), rel)
 
     def resolve(target: str):
         t = target.replace("\\", "").strip()
-        if os.path.isfile(os.path.join(vault, f"{t}.md")):
-            return f"{t}.md"
-        if os.path.isfile(os.path.join(vault, t)):
-            return t
-        return stem_to_rel.get(t)
+        names = [f"{t}.md"] + ([t] if os.path.splitext(t)[1] else [])
+        return next((index[key] for key in (*names, *map(fold_name, names)) if key in index),
+                    next((name for name in names if os.path.isfile(os.path.join(vault, name))), None))
 
     outgoing, incoming, dead = {}, defaultdict(int), []
     for rel in files:
@@ -508,15 +607,30 @@ def cmd_check_links(args) -> int:
     return 0
 
 
+def one_or_more(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
 def main() -> int:
     utf8_stdio()
     p = argparse.ArgumentParser(description="Pulse digester (L3).")
     sub = p.add_subparsers(dest="cmd", required=True)
 
+    pe = sub.add_parser("pending", help="print the past days that still have unprocessed rows")
+    pe.add_argument("--days", type=one_or_more, default=14, help="how many days back to look, not counting today")
+    pe.add_argument("--limit", type=one_or_more, default=3, help="print at most this many, the most recent ones")
+    pe.set_defaults(fn=cmd_pending)
+
     f = sub.add_parser("fetch", help="fetch a day's rows from Convex -> JSON")
     f.add_argument("--date", default="yesterday")
     f.add_argument("--include-today", action="store_true",
                    help="digest today even before noon (by default those rows wait)")
+    f.add_argument("--force", action="store_true",
+                   help="only when the user asked for it: rebuild a note whose day started 30 or more "
+                        "days ago (some of its rows may be deleted)")
     f.set_defaults(fn=cmd_fetch)
 
     r = sub.add_parser("render-block", help="render one Work-log project block")
@@ -544,7 +658,7 @@ def main() -> int:
     li = sub.add_parser("lint", help="gate: layout, typed bullets, open loops, no em dash")
     li.add_argument("notes", nargs="+")
     li.add_argument("--loops-json", default=None,
-                    help="open-loops output: items closed before regeneration must stay closed")
+                    help="open-loops output: items already in the note must be kept, closed ones closed")
     li.add_argument("--allow-legacy", action="store_true",
                     help="only check frontmatter and dashes on notes written before Open loops")
     li.set_defaults(fn=cmd_lint)

@@ -78,6 +78,9 @@ jobs:
       - name: Capture parser and redaction tests
         run: python3 tests/test_capture.py
 
+      - name: Vendor token redaction tests
+        run: python3 tests/test_redact.py
+
       - name: Hook install, upgrade and uninstall keep other hooks and user data
         run: python3 tests/test_install.py
 

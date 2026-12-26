@@ -13,13 +13,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "shared"))
 
 from common import (  # noqa: E402
+    canonical_project,
     cfg_get,
+    clean_label,
+    fold_name,
     load_config,
     list_dated_notes,
     load_labels,
     notes_repo_dir,
     parse_note,
-    path_label,
     pulse_home,
     read_note,
     strip_code_blocks,
@@ -48,14 +50,18 @@ def git_root(project_dir: str) -> str:
         return project_dir
 
 
+def digest_label(cwd: str, folder: str, labels: dict) -> str:
+    return clean_label(canonical_project({"project": folder, "cwd": cwd.replace("\\", "/")}, labels))
+
+
 def select_target_file(project_dir: str) -> str:
     """Select the supported instruction file; keep this separate from collection."""
     return os.path.join(project_dir, "CLAUDE.md")
 
 
 def collect(project_dir: Optional[str] = None) -> dict:
-    project_dir = os.path.abspath(project_dir or os.getcwd())
-    project_dir = git_root(project_dir)
+    start_dir = os.path.abspath(project_dir or os.getcwd())
+    project_dir = git_root(start_dir)
 
     folder = os.path.basename(os.path.normpath(project_dir))
     cfg = load_config()
@@ -65,13 +71,7 @@ def collect(project_dir: Optional[str] = None) -> dict:
     )
     labels = load_labels(os.path.expanduser(labels_path))
 
-    # Prefer an explicit mapping, then a matching path pattern, then the
-    # repository folder name. Unmapped projects must still work.
-    project = labels.get("mappings", {}).get(folder)
-    if not project:
-        project = path_label(project_dir, labels)
-    if not project:
-        project = folder
+    project = digest_label(start_dir, folder, labels)
 
     repo = notes_repo_dir(cfg)
     if not repo:
@@ -96,7 +96,7 @@ def collect(project_dir: Optional[str] = None) -> dict:
             label = block["project"]
             available_labels.add(label)
 
-            if label.casefold() != project.casefold():
+            if fold_name(label) != fold_name(project):
                 continue
 
             matching_block_found = True

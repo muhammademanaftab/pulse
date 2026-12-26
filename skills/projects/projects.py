@@ -21,8 +21,8 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    LOOP_TAG_RE, MONTHS, TASK_RE, UNSAFE_LABEL_RE, cfg_get, h2_body, list_dated_notes, load_config,
-    loop_text, parse_note, read_note, strip_code_blocks, utf8_stdio)
+    MONTHS, UNSAFE_LABEL_RE, cfg_get, fold_name, h2_body, list_dated_notes, load_config,
+    parse_note, read_loop, read_note, strip_code_blocks, utf8_stdio)
 
 ABOUT_TODO = "About: not written yet."
 SECTIONS = [("Decided", "## Decisions"), ("Bug", "## Bugs"),
@@ -61,7 +61,7 @@ def collect(daily_dir: str, vault: str, ignore: set[str], names: dict[str, str])
                 if blk["project"] not in unsafe:
                     unsafe.append(blk["project"])
                 continue
-            label = names.setdefault(blk["project"].lower(), blk["project"])
+            label = names.setdefault(fold_name(blk["project"]), blk["project"])
             proj = projects.setdefault(label, {"days": [], "items": {}, "open": []})
             if (date, target) not in proj["days"]:
                 proj["days"].append((date, target))
@@ -75,10 +75,10 @@ def collect(daily_dir: str, vault: str, ignore: set[str], names: dict[str, str])
     ledger = next((h2_body(t, "## Open loops") for t in reversed(texts)
                    if h2_body(t, "## Open loops") is not None), "")
     for ln in ledger.splitlines():
-        t, tag = TASK_RE.match(ln), LOOP_TAG_RE.search(ln)
-        label = names.get(tag.group("project").strip().lower()) if tag else None
-        if t and t.group(1) == " " and label in projects:
-            projects[label]["open"].append(f"- {loop_text(ln)} (since {tag.group('since')})")
+        item = read_loop(ln)
+        label = names.get(fold_name(item["project"])) if item and item["project"] else None
+        if label in projects and item["state"] == "open":
+            projects[label]["open"].append(f"- {item['text']} (since {item['since']})")
     return projects, unsafe
 
 
@@ -100,27 +100,24 @@ def relink(path: str, names: dict[str, str]) -> bool:
     project pages in `names` (lowercased label -> page name), bold or already
     linked. Keeps line endings; skips fenced code."""
     raw = open(path, encoding="utf-8", errors="replace", newline="").read()
-    nl = "\r\n" if "\r\n" in raw else "\n"
-    lines, fenced, dashes, changed = raw.split(nl), False, 0, False
-    for i, ln in enumerate(lines):
-        new = ln
-        if ln.startswith("```"):
-            fenced = not fenced
-        elif fenced:
+    lines, dashes, changed = raw.split("\n"), 0, False
+    for i, unfenced in enumerate(strip_code_blocks(raw).split("\n")):
+        ln = new = lines[i].rstrip("\r")
+        if lines[i] != unfenced:
             continue
-        elif ln.strip() == "---" and dashes < 2:
+        if ln.strip() == "---" and dashes < 2:
             dashes += 1
         elif dashes == 1 and (m := re.match(r'^(\s*-\s*)"(?:\[\[)?([^"\[\]]+)(?:\]\])?"\s*$', ln)):
-            if (name := names.get(m.group(2).strip().lower())):
+            if (name := names.get(fold_name(m.group(2).strip()))):
                 new = f'{m.group(1)}"[[{name}]]"'
         elif (m := re.match(r"^###\s+(?:\*\*([^*]+)\*\*|\[\[([^\]#|]+)\]\])\s*$", ln)):
-            if (name := names.get((m.group(1) or m.group(2)).strip().lower())):
+            if (name := names.get(fold_name((m.group(1) or m.group(2)).strip()))):
                 new = f"### [[{name}]]"
         if new != ln:
-            lines[i], changed = new, True
+            lines[i], changed = new + "\r" * lines[i].endswith("\r"), True
     if changed:
         with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(nl.join(lines))
+            f.write("\n".join(lines))
     return changed
 
 
@@ -137,7 +134,7 @@ def cmd_sync(args) -> int:
         vault, cfg_get(cfg, "projects_subfolder", "PULSE_PROJECTS_SUBFOLDER", "Pulse/Projects")))
     ignore = set(args.ignore) if args.ignore else {"Misc"}
 
-    existing = {os.path.splitext(f)[0].lower(): os.path.splitext(f)[0]
+    existing = {fold_name(os.path.splitext(f)[0]): os.path.splitext(f)[0]
                 for f in (os.listdir(projects_dir) if os.path.isdir(projects_dir) else [])
                 if f.endswith(".md")}
     names = dict(existing)
@@ -148,10 +145,10 @@ def cmd_sync(args) -> int:
     pages: dict[str, str] = {}
     for label, proj in sorted(projects.items()):
         path = os.path.join(projects_dir, f"{label}.md")
-        old = read_note(path) if label.lower() in existing else None
+        old = read_note(path) if fold_name(label) in existing else None
         if old is None and len(proj["days"]) < args.min_days:
             continue
-        pages[label.lower()] = label
+        pages[fold_name(label)] = label
         if old is not None and not is_pulse_page(old):
             print(f"SKIPPED {path} (not a Pulse project page, left as written)")
             continue
