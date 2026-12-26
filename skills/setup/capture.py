@@ -299,16 +299,28 @@ def load_env() -> tuple[str | None, str | None]:
     return url, token
 
 
+def main_project_name(common_dir: str) -> str:
+    """The project a linked git worktree belongs to, from the git folder they share."""
+    parent, name = os.path.split(common_dir)
+    if name in (".git", ".bare"):
+        return os.path.basename(parent)
+    return name[:-len(".git")] if name.endswith(".git") else name
+
+
 def get_git_info(cwd: str) -> tuple[str, str]:
     repo_name = os.path.basename(cwd.rstrip("/\\")) or "unknown"
     username = os.environ.get("USER") or os.environ.get("USERNAME", "unknown")
     try:
         r = subprocess.run(
-            ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+            ["git", "-C", cwd, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2,
         )
         if r.returncode == 0 and r.stdout.strip():
-            repo_name = os.path.basename(r.stdout.strip())
+            toplevel, git_dir, common_dir = r.stdout.strip().rsplit("\n", 2)
+            repo_name = os.path.basename(toplevel)
+            git_dir, common_dir = (os.path.realpath(os.path.join(cwd, path)) for path in (git_dir, common_dir))
+            if os.path.isdir(common_dir) and os.path.normcase(git_dir) != os.path.normcase(common_dir):
+                repo_name = main_project_name(common_dir) or repo_name
     except Exception:
         pass
     try:

@@ -1278,6 +1278,105 @@ def test_secret_across_a_truncation_cut_is_redacted_in_prompt_and_response():
             assert "[TRUNCATED]" in event[field] and "a1B2" not in event[field], field
 
 
+def git(folder, *args):
+    subprocess.run(["git", "-C", folder, "-c", "user.name=Fake", "-c", "user.email=fake@example.com",
+                    "-c", "protocol.file.allow=always", *args], check=True, capture_output=True, timeout=30)
+
+
+def new_repo(*parts) -> str:
+    path = os.path.join(*parts)
+    os.makedirs(path)
+    git(path, "init", "-q")
+    git(path, "commit", "-q", "--allow-empty", "-m", "first")
+    return path
+
+
+def project_of(*parts) -> str:
+    return cap.get_git_info(os.path.join(*parts))[0]
+
+
+def test_worktree_is_recorded_under_its_main_project():
+    with tempfile.TemporaryDirectory() as root:
+        main = new_repo(root, "main-app")
+        linked = os.path.join(root, "quiet-fox")
+        nested = os.path.join(main, ".claude", "worktrees", "brave-owl")
+        for path in (linked, nested):
+            git(main, "worktree", "add", "-q", "--detach", path)
+            os.mkdir(os.path.join(path, "src"))
+            assert project_of(path) == project_of(path, "src") == "main-app", path
+        assert project_of(main) == "main-app"
+
+
+def test_worktree_of_a_bare_repo_is_recorded_under_the_project():
+    with tempfile.TemporaryDirectory() as root:
+        source = new_repo(root, "source")
+        for bare, expected in ((("shop.git",), "shop"), (("store", ".bare"), "store"),
+                               (("market", ".git"), "market"), (("plain",), "plain")):
+            bare = os.path.join(root, *bare)
+            git(root, "clone", "-q", "--bare", source, bare)
+            linked = os.path.join(root, "trees", expected, "feature")
+            git(bare, "worktree", "add", "-q", "--detach", linked)
+            assert project_of(linked) == expected, (bare, project_of(linked))
+
+
+def test_submodule_and_its_worktree_are_recorded_under_the_submodule():
+    with tempfile.TemporaryDirectory() as root:
+        library = new_repo(root, "library")
+        main = new_repo(root, "main-app")
+        git(main, "submodule", "add", "-q", library, "libs/parser")
+        linked = os.path.join(root, "quiet-fox")
+        git(os.path.join(main, "libs", "parser"), "worktree", "add", "-q", "--detach", linked)
+        assert project_of(main, "libs", "parser") == "parser"
+        assert project_of(main, "libs") == "main-app"
+        assert project_of(linked) == "parser"
+
+
+def test_other_folders_keep_their_project_name():
+    with tempfile.TemporaryDirectory() as root:
+        main = new_repo(root, "main-app")
+        os.makedirs(os.path.join(main, "src", "deep"))
+        assert project_of(main, "src", "deep") == "main-app"
+        os.mkdir(os.path.join(root, "notes"))
+        assert project_of(root, "notes") == "notes"
+        apart = os.path.join(root, "apart")
+        git(root, "init", "-q", "--separate-git-dir", os.path.join(root, "store.git"), apart)
+        assert project_of(apart) == "apart"
+        assert project_of(root, "missing") == "missing"
+
+
+def fake_git(stdout):
+    return patch.object(cap.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=stdout))
+
+
+def test_worktree_answers_of_older_git():
+    with tempfile.TemporaryDirectory() as root:
+        git_dir = os.path.join(root, "main-app", ".git")
+        os.makedirs(os.path.join(git_dir, "worktrees", "fox"))
+        os.makedirs(os.path.join(root, "main-app", "src"))
+        for cwd, top, answers, expected in (
+                ("fox", "fox", (os.path.join(git_dir, "worktrees", "fox"), "../main-app/.git"), "main-app"),
+                ("main-app", "main-app", (".git", ".git"), "main-app"),
+                ("main-app/src", "main-app", (git_dir, "../.git"), "main-app"),
+                ("main-app/src", "main-app", (git_dir, ".git"), "main-app"),
+                ("fox", "fox", (git_dir, "--git-common-dir"), "fox")):
+            os.makedirs(os.path.join(root, cwd), exist_ok=True)
+            with fake_git("\n".join((os.path.join(root, top), *answers)) + "\n"):
+                assert project_of(root, *cwd.split("/")) == expected, (cwd, answers)
+
+
+def test_worktree_with_windows_paths():
+    path = SimpleNamespace(**{name: getattr(ntpath, name) for name in dir(ntpath)})
+    path.isdir = lambda folder: True
+    for git_dir, common, expected in (
+            ("C:/Work/Main-App/.git/worktrees/fox", "C:/Work/Main-App/.git", "Main-App"),
+            ("C:/Work/shop.git/worktrees/fox", "C:/Work/shop.git", "shop"),
+            ("C:/Work/Fox/.git", "c:/work/fox/.git", "Fox"),
+            ("C:/Work/shop/.bare/worktrees/fox", "..\\shop\\.bare", "shop")):
+        with patch.object(cap, "os", SimpleNamespace(path=path, environ={})), \
+                fake_git("C:/Work/Fox\n" + git_dir + "\n" + common + "\n"):
+            assert project_of("C:\\Work\\Fox") == expected, (git_dir, common)
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
