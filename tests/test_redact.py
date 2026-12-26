@@ -219,6 +219,22 @@ def test_older_formats_after_a_written_out_newline_and_next_to_other_scripts():
                 assert_redacts_to(before + token + after, before + "[REDACTED:" + kind + "]" + after)
 
 
+def test_older_formats_next_to_punctuation():
+    for kind, tokens in OLDER_TOKENS.items():
+        for token in tokens:
+            for before in ("-", "+", ".", "/", "=", ":", ",", "(", "[", "'", '"', "`", "\\n", "\n-", "\n+", "\\n-",
+                           "\\n+", "--jwt-", "word-", "two-words-", "snake_case-", "x.y-"):
+                assert_redacts_to(before + token + " end", before + "[REDACTED:" + kind + "] end")
+
+
+def test_jwt_boundaries():
+    jwt = OLDER_TOKENS["jwt"][0]
+    assert_redacts_to("eyJ-" + jwt + " word-" + jwt, "[REDACTED:jwt] word-[REDACTED:jwt]")
+    assert_redacts_to("word-eyJabc." + jwt, "word-eyJabc.[REDACTED:jwt]")
+    for text in ("word" + jwt, "word_" + jwt, "word-" + PAYLOAD + "." + PAYLOAD, "word-eyJabc." + PAYLOAD + "." + MIXED):
+        assert "[REDACTED:jwt]" not in cap.redact(text), text
+
+
 def test_older_formats_with_a_name_after_a_written_out_newline():
     value = "Sup3r" + "SecretPw99"
     for before, kind in (("curl -u admin:", "cli-password"), ("mysql -u root -p", "cli-password"),
@@ -436,6 +452,17 @@ def test_large_hostile_input_does_not_stall_the_hook():
         cap.redact("password:" + unit * (200_000 // len(unit)))
         took = time.process_time() - start
         assert took < 5, (unit, took)
+
+
+def test_long_runs_of_jwt_starts_do_not_stall_the_hook():
+    unit = "-eyJ" + "a" * 11
+    half = unit * (500_000 // len(unit))
+    for text in (half * 2, (unit + ".") * (1_000_000 // len(unit)), half + "." + half, half + "." + half + ".a",
+                 (unit * 50 + ".") * 1300, (unit + ".aaaa.") * 50_000):
+        start = time.process_time()
+        cap.redact(text)
+        took = time.process_time() - start
+        assert took < 5, (text[:40], took)
 
 
 def main() -> int:

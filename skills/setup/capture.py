@@ -125,7 +125,8 @@ REDACT_PATTERNS = (
     ("api-key", re.compile(START + r"sk-[A-Za-z0-9_-]{20,}")),
     ("stripe-key", re.compile(START + r"[sr]k_(?:live|test)_[A-Za-z0-9]{10,}" + END)),
     ("jwt", re.compile(
-        r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))"
+        r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]{13,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5})"
+        r"([A-Za-z0-9_-]*?(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])))"
         r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}")),
     ("token", re.compile(
         START + r"(?:glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}"
