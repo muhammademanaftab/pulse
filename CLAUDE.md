@@ -52,6 +52,8 @@ digest SKILL" (notes), matching how Eman actually runs it.
 - **Recall:** `skills/recall/recall.py search` + SKILL.md answer questions from the notes.
   `install.py` can install it, and rules, brag, wrapped, timesheet and standup, as
   `/pulse-<name>` skills in `~/.claude/skills/`.
+- **Run by hand:** `skills/rules`, `brag`, `wrapped`, `timesheet` and `standup`, each a
+  script + SKILL.md. All read the notes, except timesheet, which reads Convex.
 - **Routines:** `routines/` holds claude.ai cloud routines (`digest.md` nightly, in the early
   morning; `synth.md` and `posts.md` weekly, on Monday after it) that clone the repo at a pinned tag and run with the machine off.
 - **Shared:** `skills/shared/common.py` holds what the skill scripts share (config,
