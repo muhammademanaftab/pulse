@@ -63,7 +63,8 @@ http.route({
     const message = text(body.message);
     if (!message) return json({ error: "message must be a non-empty string" }, 400);
 
-    const timestamp = body.timestamp ?? new Date().toISOString();
+    const sentTimestamp = typeof body.timestamp === "number" ? null : body.timestamp;
+    const timestamp = sentTimestamp ?? new Date().toISOString();
     if (typeof timestamp !== "string" || Number.isNaN(Date.parse(timestamp))) {
       return json({ error: "timestamp must be an ISO 8601 string" }, 400);
     }

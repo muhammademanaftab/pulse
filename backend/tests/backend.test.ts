@@ -195,13 +195,26 @@ test("ingest refuses a turn it cannot store under the right day", async () => {
       body: { error: "message must be a non-empty string" },
     });
   }
-  for (const timestamp of ["yesterday-ish", "", 3, {}]) {
+  for (const timestamp of ["yesterday-ish", "", "3 o'clock", {}]) {
     expect(await post(t, "/ingest", turn({ timestamp }))).toEqual({
       status: 400,
       body: { error: "timestamp must be an ISO 8601 string" },
     });
   }
   expect(await stored(t)).toEqual([]);
+});
+
+test("ingest accepts a numeric timestamp and uses the arrival time, as before", async () => {
+  const t = setup();
+  const before = Date.now();
+  await ingest(t, { event_id: "a", timestamp: 1_780_000_000 });
+  await ingest(t, { event_id: "b", timestamp: 1_780_000_000_000 });
+  const rows = await stored(t);
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(row.ts).toBeGreaterThanOrEqual(before);
+    expect(row.ts).toBe(Date.parse(row.timestamp));
+  }
 });
 
 test("ingest keeps a turn and drops optional fields of the wrong type", async () => {
@@ -288,6 +301,19 @@ test("a deleted row does not block marking the rest of its batch", async () => {
   expect(await list(t, "/unprocessed")).toEqual([]);
 });
 
+test("a repeated id is counted once", async () => {
+  const t = setup();
+  const id = (await ingest(t)) as Id<"prompts">;
+  expect((await post(t, "/mark-processed", { ids: [id, id] })).body).toEqual({
+    ok: true,
+    count: 1,
+    missing: 0,
+  });
+  const run = () => t.mutation(internal.prompts.deleteRows, { ids: [id, id] });
+  expect(await run()).toEqual({ deleted: 1, missing: 0 });
+  expect(await run()).toEqual({ deleted: 0, missing: 1 });
+});
+
 test("marking reads each row once, so a heavy batch stays inside the limits", async () => {
   const t = convexTest({ schema, modules, transactionLimits: true });
   const ids = [];
@@ -301,7 +327,7 @@ test("marking reads each row once, so a heavy batch stays inside the limits", as
   });
 });
 
-test("a repeated event_id with a longer response updates the row and reopens it", async () => {
+test("a repeated event_id with a longer response replaces the row and reopens it", async () => {
   const t = setup();
   const id = await ingest(t);
   await post(t, "/mark-processed", { ids: [id] });
@@ -313,17 +339,34 @@ test("a repeated event_id with a longer response updates the row and reopens it"
     timestamp: "2026-06-03T09:00:00Z",
     project: "other",
   });
-  expect(again).toBe(id);
+  expect(again).not.toBe(id);
   const { processedAt, ...kept } = before;
   expect(processedAt).toEqual(expect.any(Number));
   expect(await stored(t)).toEqual([
     {
       ...kept,
+      _id: again,
+      _creationTime: expect.any(Number),
       message: "fix the bug\n\nand the test",
       response: "fixed, and the background run passed",
       model: "claude-newer",
       processed: false,
     },
+  ]);
+});
+
+test("a turn that grows between the fetch and the mark stays unprocessed", async () => {
+  const t = setup();
+  await ingest(t);
+  const fetched = (await list(t, "/unprocessed")).map((row: { _id: string }) => row._id);
+  await ingest(t, { response: "fixed, and the background run passed" });
+  expect((await post(t, "/mark-processed", { ids: fetched })).body).toEqual({
+    ok: true,
+    count: 0,
+    missing: 1,
+  });
+  expect(await list(t, "/unprocessed")).toMatchObject([
+    { response: "fixed, and the background run passed", processed: false },
   ]);
 });
 
@@ -341,8 +384,9 @@ test("a repeat that is identical, shorter or without a response changes nothing"
 test("a response that arrives after an empty one is stored", async () => {
   const t = setup();
   const id = await ingest(t, { response: undefined });
-  expect(await ingest(t)).toBe(id);
-  expect((await stored(t))[0].response).toBe("fixed");
+  const again = await ingest(t);
+  expect(again).not.toBe(id);
+  expect(await stored(t)).toMatchObject([{ _id: again, response: "fixed" }]);
 });
 
 test("turns without an event_id are never merged", async () => {

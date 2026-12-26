@@ -7,8 +7,9 @@ async function changeExisting(
   ids: Id<"prompts">[],
   change: (id: Id<"prompts">) => Promise<void>,
 ): Promise<{ changed: number; missing: number }> {
+  const uniqueIds = new Set(ids);
   let missing = 0;
-  for (const id of ids) {
+  for (const id of uniqueIds) {
     try {
       await change(id);
     } catch (error) {
@@ -16,7 +17,7 @@ async function changeExisting(
       missing++;
     }
   }
-  return { changed: ids.length - missing, missing };
+  return { changed: uniqueIds.size - missing, missing };
 }
 
 export const upsert = internalMutation({
@@ -41,16 +42,18 @@ export const upsert = internalMutation({
         .withIndex("by_event_id", (q) => q.eq("eventId", eventId))
         .first();
       if (existing) {
-        if ((args.response ?? "").length > (existing.response ?? "").length) {
-          await ctx.db.patch("prompts", existing._id, {
-            message: args.message,
-            response: args.response,
-            model: args.model,
-            processed: false,
-            processedAt: undefined,
-          });
+        if ((args.response ?? "").length <= (existing.response ?? "").length) {
+          return existing._id;
         }
-        return existing._id;
+        const { _id, _creationTime, processedAt, ...kept } = existing;
+        await ctx.db.delete("prompts", _id);
+        return await ctx.db.insert("prompts", {
+          ...kept,
+          message: args.message,
+          response: args.response,
+          model: args.model,
+          processed: false,
+        });
       }
     }
     const id = await ctx.db.insert("prompts", {
