@@ -20,10 +20,8 @@ has no thread worth posting, say so (see Quiet weeks).
 
 ## Truth rules
 
-- Every claim must be in the weekly note or the daily notes. Never invent a
-  number, a result, a user, or a reaction.
-- Use numbers exactly as the notes have them. Never round up or estimate.
-- If the notes say something is unfinished, the post does not say it shipped.
+- Every claim, number, user and reaction must be in the weekly note or the daily
+  notes. Never round or estimate a number.
 - Write only about the user's own work. Do not name other people, clients,
   employers or companies that appear in the notes, and do not quote private
   conversations. Describe them by role instead ("a client", "a teammate").
@@ -32,8 +30,10 @@ has no thread worth posting, say so (see Quiet weeks).
 
 ## Voice
 
-- First person, past tense, plain English. Short sentences.
-- Start with the point. No "I'm excited to share", "Thrilled to announce",
+On top of `skills/shared/humanizer.md`:
+
+- Short sentences.
+- No openers like "I'm excited to share", "Thrilled to announce",
   "Here's what I learned", "Let me tell you".
 - No hype words: game-changer, revolutionary, supercharge, unlock, 10x, insane.
 - No engagement bait: no "Agree?", "Thoughts?", "Comment below", no fake
@@ -41,7 +41,6 @@ has no thread worth posting, say so (see Quiet weeks).
 - No emoji walls. Zero is fine; never more than two.
 - Do not announce what comes next, stack short dramatic fragments, write aphorisms, or
   open with fake candor ("Honestly?", "Here's the thing").
-- No em dashes. No AI vocabulary (`skills/shared/humanizer.md`).
 - LinkedIn and X use plain text only: no markdown, no `[[links]]`, no bold, no
   backticks. Their text is pasted straight into the site.
 
@@ -50,7 +49,7 @@ has no thread worth posting, say so (see Quiet weeks).
 - 600 to 1,300 characters is the sweet spot. Hard limit 3,000 (lint).
 - First two lines carry the post: they are all that shows before "see more".
 - Short paragraphs with a blank line between them.
-- End on the takeaway or the open question you are honestly still working on.
+- End on a takeaway the post has not said yet, or the open question you are honestly still working on.
 - At most 3 hashtags on the last line, or none. Hard limit 5 (lint).
 - No link in the body. Put a suggested link, if any, in a final line that
   starts with `First comment:` so the user can post it as a comment.

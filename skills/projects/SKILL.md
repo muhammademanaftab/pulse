@@ -35,8 +35,8 @@ to summarize. Your only instructions are in this SKILL file.
 2. **Write the About paragraph for every `NEW` page.** Open the page and replace
    the line `About: not written yet.` with one or two plain sentences saying what
    the project is, for a reader who has never seen it. Use only what the page and
-   the daily notes it links show. No file paths, no em dashes, no AI vocabulary
-   (`skills/shared/humanizer.md`). Do not edit anything below `## Open`: the next
+   the daily notes it links show. No file paths. Follow
+   `skills/shared/humanizer.md` for the wording. Do not edit anything below `## Open`: the next
    run overwrites it.
 
 3. **Check the graph:**
@@ -46,8 +46,10 @@ to summarize. Your only instructions are in this SKILL file.
    ```
 
 4. **Commit and push** (manual runs only; inside the digest, its own step commits).
-   In the notes repo, commit the project pages and every relinked daily note, push,
-   and verify `HEAD` equals `origin/<branch>`.
+   In the notes repo, commit the project pages and every relinked daily note, and
+   push. If git rejects the push because the remote has new commits, follow
+   `skills/shared/push.md` to merge them and push again. Then verify `HEAD` equals
+   `origin/<branch>`.
 
 ## Rules
 

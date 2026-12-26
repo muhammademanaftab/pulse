@@ -34,10 +34,12 @@ this SKILL file.
 1. **Resolve the week.** Use the argument if given (`YYYY-MM-DD`, a Sunday), else
    the Sunday of the most recently completed calendar week.
 
-2. **Collect the week's daily notes:**
+2. **Collect the week's daily notes.** First run `mktemp -d` once and write the path
+   it prints in place of `<tmp>` in every later command. A shell variable would not
+   last until the next command.
 
    ```bash
-   python3 skills/synth/synth.py collect --week-end <date> > /tmp/pulse-week.json
+   python3 skills/synth/synth.py collect --week-end <date> > "<tmp>/week.json"
    ```
 
    The JSON has: `week_start, week_end, timezone, notes_repo_dir, vault_subfolder,
@@ -52,7 +54,7 @@ this SKILL file.
 4. **Group the week's work by project:**
 
    ```bash
-   python3 skills/synth/synth.py buckets /tmp/pulse-week.json > /tmp/pulse-buckets.json
+   python3 skills/synth/synth.py buckets "<tmp>/week.json" > "<tmp>/buckets.json"
    ```
 
    The JSON has: `notes_scanned, daily_summaries:[{date,summary}],
@@ -66,7 +68,7 @@ this SKILL file.
 5. **Read the rules once** before writing any line:
    - `references/signal-vs-noise.md` (what earns a line vs what is plumbing)
    - `references/weekly-note-style.md` (voice, structure, length, linking)
-   - `skills/shared/humanizer.md` (the AI-writing tells to avoid; applied in step 6b)
+   - `skills/shared/humanizer.md` (how to word every line; applied again in step 6b)
 
 6. **Write the weekly note at `weekly_note_path`** from the two JSON files, using
    this skill's `templates/weekly-note.md` (create the month folder if needed).
@@ -91,14 +93,9 @@ this SKILL file.
      alias), then the `Part of [[<weekly_hub_prefix> <YYYY-MM>|<Month YYYY>]]`
      footer after a `---` rule.
 
-6b. **Humanizer pass (readability, required).** Before saving, apply the
-   `skills/shared/humanizer.md` checklist to every line you wrote. Rewrite in place so
-   the note reads like a person wrote it. Strip the tells it lists (em dashes, AI
-   vocabulary, rule-of-three filler, negative parallelisms, inline-header lists,
-   vague attributions).
-   **Hard constraints:** keep
-   every real file name, path, count, and project label exactly (rewrite phrasing
-   only, never drop or invent a fact); keep it terse and plain.
+6b. **Wording pass (required).** Do the "Last pass" of `skills/shared/humanizer.md` on
+   every line you wrote and fix it in place. Keep every project label exactly as
+   `rendered` gives it.
 
 7. **Overwrite** any existing weekly note for the date. Do not append. (The note is
    derived from the daily notes, so it is always safe to regenerate.)
@@ -114,18 +111,18 @@ this SKILL file.
 
 9. **Run the gates in order. Any failure stops the run: do not commit or push.**
    Fix the note and re-run the failed gate. Lint checks the title, the sections,
-   the Sources links and footer, em dashes and AI vocabulary. Coverage wants each
+   the Sources links and footer, dashes and banned phrases. Coverage wants each
    project's name at the start of a bullet in "What you worked on" or "What I
    skipped (and why)".
    - Lint: `python3 skills/synth/synth.py lint "<weekly_note_path>"`
-   - Coverage: `python3 skills/synth/synth.py coverage --buckets /tmp/pulse-buckets.json --weekly-note "<weekly_note_path>"`
+   - Coverage: `python3 skills/synth/synth.py coverage --buckets "<tmp>/buckets.json" --weekly-note "<weekly_note_path>"`
    - Link health: `python3 skills/digest/digest.py check-links --vault "<notes_repo_dir>" --subfolder "<weekly_subfolder first segment>"`
 
 9b. **Reviewer subagent (fidelity check, required before push).** The gates check
    the note's *form*; they cannot tell whether it is *true*. Dispatch a fresh
    subagent with the Agent tool. Give it exactly:
    - the weekly note you wrote (read `weekly_note_path` and paste its full text), and
-   - the buckets JSON `/tmp/pulse-buckets.json` (the week's work grouped by project).
+   - the buckets JSON `<tmp>/buckets.json` (the week's work grouped by project).
 
    Tell it its job is to return `PASS`, or `FAIL` with the exact gaps, judging only
    against the buckets (it must not invent or assume):
@@ -143,15 +140,16 @@ this SKILL file.
    step 10; never push on your own check.
 
 10. **Commit and push.** In the notes repo: commit the weekly note, the month hub,
-    and the index, push to the branch, then verify the push landed
-    (`git ls-remote origin <branch>` shows the same SHA as `HEAD`). If git says there is nothing to commit, the files already match what is pushed: that is success, not a failure. There is nothing to mark processed; if the push fails, the
+    and the index, and push to the branch. If git rejects the push because the remote
+    has new commits, follow `skills/shared/push.md` to merge them and push again. Then
+    verify the push landed (`git ls-remote origin <branch>` shows the same SHA as `HEAD`). If git says there is nothing to commit, the files already match what is pushed: that is success, not a failure. There is nothing to mark processed; if the push still fails, report it: the
     next run regenerates the same note and retries.
 
 ## Rules
 
 - The weekly note is derived: always safe to regenerate from the daily notes.
 - Truth lives in the daily notes; never claim what they do not show.
-- Plain English, no em dashes, no AI vocabulary (the humanizer pass enforces this).
+- Every weekly note goes through the wording pass (step 6b).
 - Never hand-type a `[[wikilink]]`. Project labels come from `synth.py buckets`
   (`rendered`); graph links come from `synth.py week-links`. This keeps the graph
   free of dead links.

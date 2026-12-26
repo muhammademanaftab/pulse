@@ -4,10 +4,12 @@
   python3 skills/setup/install.py                         wire capture (default)
   python3 skills/setup/install.py notes --repo <path> --create   configure daily notes
   python3 skills/setup/install.py recall                  install the /pulse-recall skill
-  python3 skills/setup/install.py rules                   install the /pulse-rules skill
+  (the same with rules, brag, wrapped, timesheet or standup in place of recall)
   python3 skills/setup/install.py uninstall               remove the hooks and installed skills
 
-Capture adds one hook command to ~/.claude/settings.json for two events: Stop (a turn
+Pulse writes to Claude Code's own folder: CLAUDE_CONFIG_DIR when it is set, else ~/.claude.
+
+Capture adds one hook command to settings.json there for two events: Stop (a turn
 finished) and StopFailure (a turn ended in an API error). StopFailure needs Claude Code
 2.1.78 or newer, because older versions ignore the whole settings file when they see it.
 Re-run after updating Claude Code to add it.
@@ -22,6 +24,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 from urllib.request import Request, urlopen
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -31,18 +34,35 @@ PULSE_HOME = os.path.expanduser("~/.pulse")
 ENV_FILE = os.path.join(PULSE_HOME, ".env")
 CONFIG_FILE = os.path.join(PULSE_HOME, "config.yaml")
 CONFIG_EXAMPLE = os.path.join(REPO, "config.example.yaml")
-CLAUDE_DIR = os.path.expanduser("~/.claude")
+DEFAULT_CLAUDE_DIR = os.path.expanduser("~/.claude")
+CLAUDE_DIR = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or DEFAULT_CLAUDE_DIR)
 HOOKS_DIR = os.path.join(PULSE_HOME, "hooks")
 HOOK_DEST = os.path.join(HOOKS_DIR, "pulse-capture.py")
-LEGACY_HOOK = os.path.join(CLAUDE_DIR, "hooks", "pulse-capture.py")
+LEGACY_HOOK = os.path.join(DEFAULT_CLAUDE_DIR, "hooks", "pulse-capture.py")
 SETTINGS = os.path.join(CLAUDE_DIR, "settings.json")
+SKILLS = ("recall", "rules", "brag", "wrapped", "timesheet", "standup")
 STOP_FAILURE_SINCE = (2, 1, 78)
 if os.name == "nt":
     _exe = getattr(sys, "_base_executable", None) or sys.executable
     _py, _hook = (p.replace("\\", "/") for p in (_exe, HOOK_DEST))
-    HOOK_COMMAND = f'"{_py}" "{_hook}" --source claude-code || true'
+    HOOK_PIECE = f'"{_py}" "{_hook}" --source claude-code'
 else:
-    HOOK_COMMAND = 'python3 ~/.pulse/hooks/pulse-capture.py --source claude-code || true'
+    HOOK_PIECE = 'python3 ~/.pulse/hooks/pulse-capture.py --source claude-code'
+HOOK_COMMAND = f"{HOOK_PIECE} || true"
+
+
+def shell_path(name: str) -> str:
+    """Regex for a path ending in name, in quotes or not."""
+    return (rf"""(?:"(?:[^"]*[/\\])?{name}"|'(?:[^']*[/\\])?{name}'|"""
+            rf"""(?:(?:"[^"\s]*"|\\.|[^\s\\;&|()<>"'`])*[/\\])?{name})""")
+
+
+EDGE = r"""\s;&|()<>"'`"""
+HOOK_PIECE_RE = re.compile(
+    rf"(?<![^{EDGE}])" + shell_path(r"(?:python|pypy)[\w.]*") + r"(?:\s+-[A-Za-z]+)*\s+"
+    + shell_path(r"pulse-capture\.py") + r"(?:\s+--source claude-code)?"
+    + rf"(?![^{EDGE}]|\s+--source)")
+OUR_COMMAND_RE = re.compile(rf"\s*{HOOK_PIECE_RE.pattern}\s*(?:\|\|\s*true\s*)?")
 
 
 def die(msg: str) -> None:
@@ -125,9 +145,41 @@ def resolve_site_url() -> str:
     die("could not determine the .convex.site URL (run `npx convex run setup:siteUrl`)")
 
 
-def write_env(url: str, token: str) -> None:
+def ingest(url: str, token: str, probe: dict) -> str:
+    payload = json.dumps({"project": "pulse-install", "projectPath": "/",
+                          "sessionId": "install-verify", **probe}).encode()
+    req = Request(url.rstrip("/") + "/ingest", data=payload, method="POST",
+                  headers={"Content-Type": "application/json",
+                           "Authorization": f"Bearer {token}"})
+    with urlopen(req, timeout=15) as resp:
+        return resp.read().decode()
+
+
+def updates_turns(url: str, token: str) -> bool:
+    """Send a longer version of a turn the backend already has, and see if it keeps it."""
+    event_id = "pulse-install-updates-turns"
+
+    def send(response: str) -> str:
+        ingest(url, token, {"message": "pulse install probe", "event_id": event_id,
+                            "timestamp": "1970-01-01T00:00:01Z", "response": response})
+        req = Request(url.rstrip("/") + "/all?startTs=1&endTs=2000",
+                      headers={"Authorization": f"Bearer {token}"})
+        with urlopen(req, timeout=15) as resp:
+            rows = json.loads(resp.read().decode())["rows"]
+        return next(row["response"] for row in rows if row["eventId"] == event_id)
+
+    try:
+        longer = send("x") + "x"
+        return send(longer) == longer
+    except Exception:
+        return False
+
+
+def write_env(url: str, token: str, updates: bool) -> None:
     os.makedirs(PULSE_HOME, exist_ok=True)
     content = f"CONVEX_URL={url}\nCONVEX_TOKEN={token}\n"
+    if updates:
+        content += "CONVEX_UPDATES_TURNS=1\n"
     if os.path.isfile(ENV_FILE) and open(ENV_FILE, encoding="utf-8").read() == content:
         os.chmod(ENV_FILE, 0o600)
         print(f"4. Credentials already current at {ENV_FILE}")
@@ -138,35 +190,69 @@ def write_env(url: str, token: str) -> None:
     print(f"4. Wrote credentials to {ENV_FILE}")
 
 
-def save_settings(settings: dict) -> str:
-    backed_up = os.path.isfile(SETTINGS)
-    if backed_up:
-        shutil.copy(SETTINGS, SETTINGS + ".bak")
-    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
-    with open(SETTINGS, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(settings, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    return " (backup at settings.json.bak)" if backed_up else ""
-
-
-def read_settings() -> dict:
+def save_settings(path: str, settings: dict) -> str:
+    backup, note, temp = path + ".bak", "", None
+    real = os.path.realpath(path)
     try:
-        with open(SETTINGS, encoding="utf-8") as f:
+        os.makedirs(os.path.dirname(real), exist_ok=True)
+        if os.path.isfile(path):
+            note = f" (kept the earlier backup at {backup})"
+            if not os.path.isfile(backup) or not any(
+                    map(our_hooks, read_settings(path).get("hooks", {}).values())):
+                shutil.copy(path, backup)
+                note = f" (backup at {backup})"
+        fd, temp = tempfile.mkstemp(prefix="settings.", suffix=".tmp", dir=os.path.dirname(real))
+        with open(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(settings, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        if os.path.isfile(real):
+            shutil.copymode(real, temp)
+        os.replace(temp, real)
+    except (OSError, ValueError) as e:
+        die(f"could not write {path} ({e}); it is unchanged.")
+    finally:
+        if temp and os.path.exists(temp):
+            os.unlink(temp)
+    return note
+
+
+def read_settings(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
             settings = json.load(f)
     except (OSError, ValueError) as e:
-        die(f"{SETTINGS} cannot be read as JSON ({e}); fix or move it, then re-run.")
+        die(f"{path} cannot be read as JSON ({e}); fix or move it, then re-run.")
     hooks = settings.get("hooks", {}) if isinstance(settings, dict) else None
     if not isinstance(hooks, dict) or not all(
             isinstance(hooks.get(event, []), list) for event in ("Stop", "StopFailure")):
-        die(f"{SETTINGS} has an unexpected shape (it must be an object whose `hooks` is an "
+        die(f"{path} has an unexpected shape (it must be an object whose `hooks` is an "
             "object and `hooks.Stop` and `hooks.StopFailure` lists); fix or move it, then re-run.")
     return settings
+
+
+def with_hook_piece(command: str) -> str:
+    """The command with our part brought up to date and the user's part as it was."""
+    if OUR_COMMAND_RE.fullmatch(command):
+        return HOOK_COMMAND
+    return HOOK_PIECE_RE.sub(
+        lambda m: m.group(0) if '"' in HOOK_PIECE and command[:m.start()].count('"') % 2
+        else HOOK_PIECE, command)
+
+
+def without_hook_piece(command: str) -> str:
+    """The user's part of the command, empty when all of it is ours."""
+    return "" if OUR_COMMAND_RE.fullmatch(command) else HOOK_PIECE_RE.sub("true", command)
 
 
 def our_hooks(groups) -> list[dict]:
     return [h for group in (groups if isinstance(groups, list) else []) if isinstance(group, dict)
             for h in (group.get("hooks") if isinstance(group.get("hooks"), list) else [])
-            if isinstance(h, dict) and "pulse-capture.py" in str(h.get("command", ""))]
+            if isinstance(h, dict) and isinstance(h.get("command"), str)
+            and "pulse-capture.py" in h["command"]]
+
+
+def removable(groups) -> bool:
+    return any(without_hook_piece(h["command"]) != h["command"] for h in our_hooks(groups))
 
 
 def remove_our_hooks(hooks: dict, event: str) -> None:
@@ -174,7 +260,9 @@ def remove_our_hooks(hooks: dict, event: str) -> None:
     for group in hooks[event]:
         ours = our_hooks([group])
         if ours:
-            group = {**group, "hooks": [h for h in group["hooks"] if h not in ours]}
+            for h in ours:
+                h["command"] = without_hook_piece(h["command"])
+            group["hooks"] = [h for h in group["hooks"] if h not in ours or h["command"]]
         if not ours or group["hooks"]:
             kept_groups.append(group)
     if kept_groups or event == "Stop":
@@ -193,7 +281,7 @@ def claude_version() -> tuple[int, ...] | None:
 
 
 def install_hook() -> None:
-    settings = read_settings() if os.path.isfile(SETTINGS) else {}
+    settings = read_settings(SETTINGS) if os.path.isfile(SETTINGS) else {}
     hooks = settings.setdefault("hooks", {})
 
     os.makedirs(HOOKS_DIR, exist_ok=True)
@@ -204,14 +292,14 @@ def install_hook() -> None:
     version = claude_version()
     too_old = version is not None and version < STOP_FAILURE_SINCE
     changes = []
-    if too_old and our_hooks(hooks.get("StopFailure")):
+    if too_old and removable(hooks.get("StopFailure")):
         remove_our_hooks(hooks, "StopFailure")
         changes.append("removed the StopFailure hook (this Claude Code version ignores the "
                        "whole settings file because of it)")
     outdated = [h for groups in hooks.values() for h in our_hooks(groups)
-                if h["command"] != HOOK_COMMAND]
+                if h["command"] != with_hook_piece(h["command"])]
     for h in outdated:
-        h["command"] = HOOK_COMMAND
+        h["command"] = with_hook_piece(h["command"])
     if outdated:
         changes.append("updated the hook command")
     for event in ("Stop", "StopFailure") if version and not too_old else ("Stop",):
@@ -220,9 +308,9 @@ def install_hook() -> None:
                 {"type": "command", "command": HOOK_COMMAND, "timeout": 30}]})
             changes.append(f"added the {event} hook")
     if changes:
-        print(f"   {', '.join(changes)} in {SETTINGS}{save_settings(settings)}")
+        print(f"   {', '.join(changes)} in {SETTINGS}{save_settings(SETTINGS, settings)}")
     else:
-        print("   hooks already present in settings.json (no change)")
+        print(f"   hooks already present in {SETTINGS} (no change)")
     if not our_hooks(hooks.get("StopFailure")):
         reason, fix = ((f"Claude Code {'.'.join(map(str, version))} is older than 2.1.78",
                         "update Claude Code") if version else
@@ -237,16 +325,9 @@ def install_hook() -> None:
 
 def verify(url: str, token: str) -> None:
     print("6. Verifying with a probe record...")
-    payload = json.dumps({"message": "pulse install verification probe",
-                          "event_id": "pulse-install-verify",
-                          "project": "pulse-install", "projectPath": "/",
-                          "sessionId": "install-verify"}).encode()
-    req = Request(url.rstrip("/") + "/ingest", data=payload, method="POST",
-                  headers={"Content-Type": "application/json",
-                           "Authorization": f"Bearer {token}"})
     try:
-        with urlopen(req, timeout=15) as resp:
-            body = resp.read().decode()
+        body = ingest(url, token, {"message": "pulse install verification probe",
+                                   "event_id": "pulse-install-verify"})
         if '"ok":true' in body.replace(" ", ""):
             print("   ok: a record reached your Convex deployment")
         else:
@@ -266,7 +347,11 @@ def cmd_capture() -> int:
         return 0
     token = resolve_token()
     url = resolve_site_url()
-    write_env(url, token)
+    updates = updates_turns(url, token)
+    write_env(url, token, updates)
+    print("   ok: a turn that continues stays one row in your database" if updates else
+          "   could not confirm that your backend updates a turn that continues, so capture works "
+          "as before; see Upgrade in README.md to update the backend")
     install_hook()
     verify(url, token)
     print("\nDone. Capture is live: every Claude Code turn now records to your Convex.\n"
@@ -346,73 +431,64 @@ def cmd_notes(args) -> int:
     return 0
 
 
-def cmd_recall() -> int:
-    script = os.path.join(REPO, "skills", "recall", "recall.py").replace("\\", "/")
+def cmd_skill(name: str) -> int:
+    root = REPO.replace("\\", "/")
     python = f'"{_py}"' if os.name == "nt" else "python3"
-    text = open(os.path.join(REPO, "skills", "recall", "SKILL.md"), encoding="utf-8").read()
-    text = text.replace("name: recall", "name: pulse-recall", 1).replace(
-        "python3 skills/recall/recall.py", f'{python} "{script}"')
-    dest = os.path.join(CLAUDE_DIR, "skills", "pulse-recall", "SKILL.md")
+    text = open(os.path.join(REPO, "skills", name, "SKILL.md"), encoding="utf-8").read()
+    text = text.replace(f"name: {name}", f"name: pulse-{name}", 1)
+    text = re.sub(r"python3 (skills/[\w./-]+\.py)", lambda m: f'{python} "{root}/{m.group(1)}"', text)
+    text = re.sub(r"(?<![\w./-])skills/[\w./-]*\w", lambda m: f"{root}/{m.group(0)}", text)
+    dest = os.path.join(CLAUDE_DIR, "skills", f"pulse-{name}", "SKILL.md")
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     with open(dest, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
-    print(f"   installed /pulse-recall at {dest}\n"
-          "   it runs the script in this clone, so re-run this if you move the repo")
-    return 0
-
-
-def cmd_rules() -> int:
-    script = os.path.join(REPO, "skills", "rules", "rules.py").replace("\\", "/")
-    python = f'"{_py}"' if os.name == "nt" else "python3"
-    text = open(os.path.join(REPO, "skills", "rules", "SKILL.md"), encoding="utf-8").read()
-    text = text.replace("name: rules", "name: pulse-rules", 1).replace(
-        "python3 skills/rules/rules.py", f'{python} "{script}"')
-    dest = os.path.join(CLAUDE_DIR, "skills", "pulse-rules", "SKILL.md")
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    with open(dest, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    print(f"   installed /pulse-rules at {dest}\n"
+    print(f"   installed /pulse-{name} at {dest}\n"
           "   it runs the script in this clone, so re-run this if you move the repo")
     return 0
 
 
 def cmd_uninstall() -> int:
-    removed = False
+    removed, left = False, []
+    claude_dirs = list(dict.fromkeys((CLAUDE_DIR, DEFAULT_CLAUDE_DIR)))
     try:
-        if os.path.lexists(SETTINGS):
-            settings = read_settings()
+        found = [(path, read_settings(path)) for path in
+                 (os.path.join(folder, "settings.json") for folder in claude_dirs)
+                 if os.path.lexists(path)]
+        for path, settings in found:
             hooks = settings.get("hooks", {})
-            events = [event for event, groups in hooks.items() if our_hooks(groups)]
+            events = [event for event, groups in hooks.items() if removable(groups)]
             for event in events:
                 remove_our_hooks(hooks, event)
             if events:
                 removed = True
                 print(f"Removed the Pulse hook ({', '.join(events)}) from "
-                      f"{SETTINGS}{save_settings(settings)}")
+                      f"{path}{save_settings(path, settings)}")
+            for h in [h for groups in hooks.values() for h in our_hooks(groups)]:
+                left.append(h)
+                print(f"Left a hook in {path} that is not one Pulse wrote; its script is now empty and "
+                      f"does nothing, so change or remove it yourself: {h['command']}")
 
         for hook in (HOOK_DEST, LEGACY_HOOK):
-            if os.path.lexists(hook):
+            if left and os.path.isfile(hook):
+                if os.path.getsize(hook):
+                    open(hook, "wb").close()
+                    removed = True
+                    print(f"Emptied {hook}")
+            elif os.path.lexists(hook):
                 os.unlink(hook)
                 removed = True
                 print(f"Removed {hook}")
         if os.path.isdir(HOOKS_DIR) and not os.listdir(HOOKS_DIR):
             os.rmdir(HOOKS_DIR)
-        recall = os.path.join(CLAUDE_DIR, "skills", "pulse-recall")
-        if os.path.lexists(recall):
-            if os.path.islink(recall) or os.path.isfile(recall):
-                os.unlink(recall)
-            else:
-                shutil.rmtree(recall)
-            removed = True
-            print(f"Removed {recall}")
-        rules = os.path.join(CLAUDE_DIR, "skills", "pulse-rules")
-        if os.path.lexists(rules):
-            if os.path.islink(rules) or os.path.isfile(rules):
-                os.unlink(rules)
-            else:
-                shutil.rmtree(rules)
-            removed = True
-            print(f"Removed {rules}")
+        for skill in [os.path.join(folder, "skills", f"pulse-{name}") for folder in claude_dirs
+                      for name in SKILLS]:
+            if os.path.lexists(skill):
+                if os.path.islink(skill) or os.path.isfile(skill):
+                    os.unlink(skill)
+                else:
+                    shutil.rmtree(skill)
+                removed = True
+                print(f"Removed {skill}")
     except OSError as e:
         die(f"could not finish uninstall: {e}")
     if not removed:
@@ -430,16 +506,14 @@ def main() -> int:
     n.add_argument("--repo", required=True)
     n.add_argument("--create", action="store_true")
     n.add_argument("--timezone", default=None)
-    sub.add_parser("recall")
-    sub.add_parser("rules")
+    for name in SKILLS:
+        sub.add_parser(name)
     sub.add_parser("uninstall")
     args = p.parse_args()
     if args.cmd == "notes":
         return cmd_notes(args)
-    if args.cmd == "recall":
-        return cmd_recall()
-    if args.cmd == "rules":
-        return cmd_rules()
+    if args.cmd in SKILLS:
+        return cmd_skill(args.cmd)
     if args.cmd == "uninstall":
         return cmd_uninstall()
     return cmd_capture()

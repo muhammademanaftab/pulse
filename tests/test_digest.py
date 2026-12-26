@@ -375,6 +375,35 @@ def run_open_loops(path: str) -> tuple[int, dict | None]:
     return rc, json.loads(out.getvalue()) if rc == 0 else None
 
 
+def lint_after_redo(before: str, after: str) -> str:
+    """What lint reports for `after` when it replaces the existing note `before`."""
+    root = vault_with({"2026-06-02": before})
+    path, loops = note_path(root, "2026-06-02"), os.path.join(root, "loops.json")
+    _, out = run_open_loops(path)
+    with open(loops, "w", encoding="utf-8") as f:
+        json.dump(out, f)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(after)
+    args = type("A", (), {"notes": [path], "allow_legacy": False, "loops_json": loops})
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+        assert dg.cmd_lint(args) == (1 if err.getvalue() else 0)
+    return err.getvalue()
+
+
+def test_a_redone_note_must_keep_the_same_open_text_of_each_project():
+    app = GOOD + "- [ ] Fix login. (App, since Jun 2)\n"
+    errors = lint_after_redo(app + "- [ ] Fix login. (Site, since Jun 2)\n", app)
+    assert errors.count("already open in this note is missing") == 1, errors
+    assert "(Site, since Jun 2)" in errors and "(App, since Jun 2)" not in errors, errors
+
+
+def test_a_redone_note_may_keep_an_open_item_of_a_project_without_a_block():
+    name = "Foo \u2013 Bar"
+    item = f"- [ ] Call Sam. ({name}, since Jun 1)\n"
+    errors = lint_after_redo(GOOD.replace("Notifications", name) + item, GOOD + item)
+    assert errors == "", errors
+
+
 def test_open_loops_json():
     root = vault_with({"2026-05-31": GOOD, "2026-06-01": PREV})
     _, out = run_open_loops(note_path(root, "2026-06-02"))
