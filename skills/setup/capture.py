@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Pulse capture hook (L0).
 
-Runs when a coding tool finishes a turn (for Claude Code, as a `Stop` hook) and
-POSTs one event to the user's Convex deployment at `{CONVEX_URL}/ingest`.
+Runs when a coding tool finishes a turn (for Claude Code, as a `Stop` hook, or a
+`StopFailure` hook when an API error ended the turn) and POSTs one event to the
+user's Convex deployment at `{CONVEX_URL}/ingest`.
 
 It has two parts. An adapter knows one tool: it reads that tool's hook input and
 returns the turn (prompt, response, model, session_id). The core knows no tool:
@@ -21,6 +22,16 @@ Credentials live in `~/.pulse/.env` (written by skills/setup/install.py):
     CONVEX_URL=https://<deployment>.convex.site   # the .site URL, not .cloud
     CONVEX_TOKEN=<the deployment's INGEST_TOKEN>
 
+Each event is saved to `~/.pulse/outbox/<event_id>.json` just before it is sent and
+deleted once the server has answered that it stored it, so a turn is not lost when
+the network or the server is down. The file is exactly what would be sent: already
+redacted and truncated. The folder is 0700 and its files 0600. After a successful
+send the hook retries up to 5 waiting files; one that fails again moves to the back.
+It deletes a file unsent if the server answers 400 or 413, if its folder is now in
+the ignore list, if it is not a valid event, if it is a partly written file over an
+hour old, or, from the front, when the outbox passes 50 MB. Uninstalling Pulse
+leaves the outbox in place.
+
 Local-first to install and dependency-free: standard library only, no pip
 install. Never raises into the session: all work is wrapped, failures are logged
 to ~/.pulse/capture.log, and the hook always exits 0 with no stdout. If the env
@@ -34,15 +45,26 @@ import os
 import re
 import subprocess
 import sys
+import time
+from contextlib import suppress
 from datetime import datetime, timezone
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 ENV_FILE = os.path.expanduser("~/.pulse/.env")
 IGNORE_FILE = os.path.expanduser("~/.pulse/ignore")
 LOG_FILE = os.path.expanduser("~/.pulse/capture.log")
+OUTBOX_DIR = os.path.expanduser("~/.pulse/outbox")
 MAX_LOG_BYTES = 5 * 1024 * 1024
+MAX_OUTBOX_BYTES = 50 * 1024 * 1024
+MAX_BACKLOG_SENDS = 5
+BACKLOG_SECONDS = 5
+MAX_PARTIAL_FILE_SECONDS = 3600
+POST_TIMEOUT_SECONDS = 5
+NEVER_ACCEPTED_STATUSES = {400, 413}
 MAX_FIELD_CHARS = 100_000
 DEFAULT_SOURCE = "claude-code"
+SYNTHETIC_MODEL = "<synthetic>"
 
 FILTERED_TOOL_FIELDS = {"content", "old_string", "new_string", "new_source"}
 COMMAND_NAME_RE = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>")
@@ -62,34 +84,112 @@ AUTO_INJECTED_PREFIXES = (
     "<bash-stderr>",
 )
 
+START = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))"
+END = r"(?![A-Za-z0-9])"
+HAS_UPPERCASE = r"(?=[A-Za-z0-9_-]{0,30}[A-Z])"
+ESCAPED_QUOTE = r"\\{1,7}['\"]"
+QUOTE = r"\\{0,7}['\"]"
+SECRET_NAME = (
+    r"(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|token|passwd|password|passphrase"
+    r"|_pass|_pwd|-(?:pass|pwd)(?!:\s+(?!" + QUOTE + r")\S))")
+SECRET_KEY_NAME = (
+    r"(?:secret[_-]?key[_-]?base|encryption[_-]?key|private[_-]?key"
+    r"|service[_-]?role[_-]?key|deploy[_-]?key)")
+WRITTEN_BLANK = r"\\(?-i:[nrt])"
+BLANKS = r"(?:\s|" + WRITTEN_BLANK + r")*"
+NEXT_LINE_IS_A_KEY = (
+    r"[ \t]*(?:[\r\n]|\\(?-i:[nr]))" + BLANKS +
+    r"(?:#|" + QUOTE + r")?(?:[\w.-]+(?:" + QUOTE + r")?\s*:\s|(?-i:[A-Z0-9_]+|[a-z0-9_.-]+)\s*=(?!=))")
+SEPARATOR = r"\s*[=:](?!" + NEXT_LINE_IS_A_KEY + r")(?:\s|\\[nrt])*?"
+NOT_A_LOOKUP = (
+    r"(?!(?:" + QUOTE + r")?(?:process\.env|os\.[a-z]|\$\{?[A-Za-z_]|undefined\b|null\b|None\b|\[REDACTED:)"
+    r"|" + ESCAPED_QUOTE + r"(?:[$#]?\{[A-Za-z_]|\$\(|\\{1,7}\(|\(?\[|\(\?|<[A-Za-z]|['\"]))")
+UNQUOTED_VALUE = (
+    r"(?:(?!" + WRITTEN_BLANK + r"|" + ESCAPED_QUOTE + r"|(?:" + SECRET_NAME + r"|" + SECRET_KEY_NAME + r")\b(?:" + QUOTE +
+    r")?\s*[=:])[^\s'\"]){8,}")
+KEY_VALUE_CHAR = r"[^\s'\"`\\,;$(){}\[\]<>|]"
+NOT_A_PATH_OR_CALL = (
+    r"(?=" + KEY_VALUE_CHAR + r"{0,63}[0-9])"
+    r"(?![~.]{1,2}/|[A-Za-z]:/|(?-i:/?(?:[a-z_.-]{3,40}|Users|Volumes)/)|[A-Za-z][A-Za-z0-9+.-]{1,20}://"
+    r"|id_(?:rsa|dsa|ecdsa|ed25519)|" + KEY_VALUE_CHAR + r"{0,100}(?:[(\[{<]|\.(?:pem|key|p8|p12|pfx|json|txt)\b))")
+
 REDACT_PATTERNS = (
     ("private-key", re.compile(
         r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?"
         r"(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\Z)", re.S)),
     ("url-credentials", re.compile(r"(?<=://)[^\s:/@]*:[^\s@/]+(?=@)")),
     ("webhook", re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+")),
-    ("aws-key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("github-token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,})\b")),
-    ("slack-token", re.compile(r"\b(?:xox[baprs]|xapp)-[A-Za-z0-9-]{10,}\b")),
-    ("api-key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
-    ("stripe-key", re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}\b")),
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}")),
+    ("aws-key", re.compile(START + r"(?:AKIA|ASIA)[0-9A-Z]{16}" + END)),
+    ("github-token", re.compile(
+        START + r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,})" + END)),
+    ("slack-token", re.compile(START + r"(?:xox[baprs]|xapp)-[A-Za-z0-9-]{10,}" + END)),
+    ("api-key", re.compile(START + r"sk-[A-Za-z0-9_-]{20,}")),
+    ("stripe-key", re.compile(START + r"[sr]k_(?:live|test)_[A-Za-z0-9]{10,}" + END)),
+    ("jwt", re.compile(
+        r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]{13,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5})"
+        r"([A-Za-z0-9_-]*?(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])))"
+        r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}")),
     ("token", re.compile(
-        r"\b(?:glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}"
+        START + r"(?:glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}"
         r"|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"
-        r"|npm_[A-Za-z0-9]{36}\b|[0-9]{6,}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"
-        r"|lin_api_[A-Za-z0-9]{40}\b|shp(?:at|ca|pa)_[A-Za-z0-9]{32}\b"
-        r"|pypi-[A-Za-z0-9_-]{85,}|dckr_pat_[A-Za-z0-9_-]{27}(?![A-Za-z0-9_-]))")),
-    ("bearer", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}", re.I)),
-    ("basic-auth", re.compile(r"\bBasic\s+[A-Za-z0-9+/]{16,}={0,2}")),
+        r"|npm_[A-Za-z0-9]{36}" + END + r"|[0-9]{6,}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"
+        r"|lin_api_[A-Za-z0-9]{40}" + END + r"|shp(?:at|ca|pa)_[A-Za-z0-9]{32}" + END +
+        r"|pypi-[A-Za-z0-9_-]{85,}|dckr_pat_[A-Za-z0-9_-]{27}(?![A-Za-z0-9_-])"
+        r"|(?:gsk_[A-Za-z0-9]{52}|r8_[A-Za-z0-9]{37}|pplx-[A-Za-z0-9]{48})" + END + r")")),
+    ("webhook", re.compile(
+        r"https?://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v[0-9]{1,2}/)?webhooks/"
+        r"[0-9]{17,20}/[A-Za-z0-9_-]{20,}")),
+    ("token", re.compile(
+        START + r"(?:sbp_(?:[a-z0-9]{1,10}_)?[A-Za-z0-9]{32,}"
+        r"|sb_secret_" + HAS_UPPERCASE + r"[A-Za-z0-9_-]{28,}"
+        r"|whsec_[A-Za-z0-9+/]{24,}={0,2}"
+        r"|GOCSPX-" + HAS_UPPERCASE + r"[A-Za-z0-9_-]{20,}"
+        r"|ya29\.(?:[A-Za-z0-9]{1,4}\.)?[A-Za-z0-9_-]{20,}"
+        r"|xai-" + HAS_UPPERCASE + r"[A-Za-z0-9_-]{40,}"
+        r"|ntn_[A-Za-z0-9]{40,}"
+        r"|figd_" + HAS_UPPERCASE + r"[A-Za-z0-9_-]{36,}"
+        r"|ATATT3[A-Za-z0-9+/=_-]{50,}"
+        r"|vcp_" + HAS_UPPERCASE + r"[A-Za-z0-9_-]{40,}"
+        r"|fc-[a-f0-9]{32}(?![A-Za-z0-9])"
+        r"|tvly-(?:[A-Za-z0-9]{1,10}-){0,2}[A-Za-z0-9]{28,}"
+        r"|(?:prod|dev|preview|project):[a-z0-9_-]{1,64}(?::[a-z0-9_-]{1,64})?\|"
+        + HAS_UPPERCASE + r"[A-Za-z0-9+/_-]{20,}={0,2}"
+        r"|(?:[MNO][DTjz][AEIMQUYcgk][w-z0-5]){5,6}[A-Za-z0-9]{0,3}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}"
+        r"|AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}"
+        r"|sntry[a-z]_[A-Za-z0-9+/=_]{40,}"
+        r"|re_" + HAS_UPPERCASE + r"[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}(?![A-Za-z0-9_]))")),
     ("assignment", re.compile(
-        r"((?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|token|passwd|password)"
-        r"\b['\"]?\s*[=:]\s*"
-        r"(?!['\"]?(?:process\.env|os\.environ|os\.getenv|\$\{?[A-Za-z_]|undefined\b|null\b|None\b"
-        r"|\[REDACTED:))"
-        r"['\"]?)[^\s'\"]{8,}", re.I)),
+        r"(" + SECRET_NAME + r"\b(?:" + QUOTE + r")?" + SEPARATOR + NOT_A_LOOKUP +
+        r"(?:" + QUOTE + r")?)(?:(?=[^\s)\]},;+])(?:(?<=\")[^\"\r\n]{8,200}?(?<!\\)(?=\\{0,7}\")"
+        r"|(?<=')[^'\r\n]{8,200}?(?<!\\)(?=\\{0,7}'))"
+        r"|" + UNQUOTED_VALUE + r")", re.I)),
+    ("assignment", re.compile(
+        r"(" + SECRET_KEY_NAME.upper()
+        + r"\b(?:=(?:" + QUOTE + r")?|(?:" + QUOTE + r")?\s*[=:]\s*" + QUOTE + r"))"
+        + NOT_A_PATH_OR_CALL + KEY_VALUE_CHAR + r"{8,}(?<![.:!?])")),
+    ("assignment", re.compile(
+        r"(" + SECRET_KEY_NAME + r"\b(?:" + QUOTE + r")?" + SEPARATOR +
+        r"(?:" + QUOTE + r"|(?!(?-i:[a-z]+[_-][a-z0-9_-]+)(?![\w-]))(?=[A-Za-z0-9+/=_-]{24})))"
+        + NOT_A_PATH_OR_CALL + KEY_VALUE_CHAR + r"{16,}(?<![.:!?])", re.I)),
+    ("password", re.compile(
+        r"(" + START + r"(?:pass|pwd|credentials?)(?:[_-][A-Za-z0-9_]{1,40})?(?:" + QUOTE + r")?" + SEPARATOR + NOT_A_LOOKUP +
+        r"(?!(?:" + QUOTE + r")?(?:[~.]{0,2}/|[A-Za-z]:[\\/]|[0-9]+\.[0-9]))"
+        r"(?:" + QUOTE + r")?)(?=[^\s'\"]{0,63}[0-9])" + UNQUOTED_VALUE, re.I)),
+    ("cli-password", re.compile(
+        r"(" + START + r"(?:mysql|mariadb)[^\n]{0,200}?\s-p['\"]?)(?!\[REDACTED:)[^\s'\"]{8,}")),
+    ("cli-password", re.compile(
+        r"(" + START + r"curl\b[^\n]{0,200}?\s(?:-u\s*|--user[=\s]\s*)['\"]?[^\s:'\"]{0,100}:)"
+        + NOT_A_LOOKUP + r"[^\s'\"]{8,}")),
+    ("bearer", re.compile(START + r"Bearer\s+[A-Za-z0-9._~+/=-]{16,}", re.I)),
+    ("basic-auth", re.compile(START + r"Basic\s+[A-Za-z0-9+/]{16,}={0,2}")),
+    ("authorization", re.compile(
+        r"(" + START + r"authorization['\"]?\s*:\s*['\"]?(?:(?!(?:bearer|basic)\b)[a-z][a-z0-9_-]{0,30}\s+)?)"
+        + NOT_A_LOOKUP + r"[A-Za-z0-9._~+/=-]{16,}", re.I)),
+    ("cookie", re.compile(
+        r"(" + START + r"cookie['\"]?\s*:\s*['\"]?)(?=[^\s=;'\"]{1,256}=)"
+        r"[^\r\n]+?(?=['\"](?:[\s,)}\]]|\Z)|[\r\n]|\Z)", re.I)),
     ("hex", re.compile(
-        r"(?:\b|(?<=_))(?![a-f0-9]{40}(?:\b|(?=_)))"
+        r"(?:\b|(?<=_)|(?<=\\[nrt]))(?![a-f0-9]{40}(?:\b|(?=_)))"
         r"[a-fA-F0-9]{40,}(?:\b|(?=_))")),
 )
 
@@ -137,32 +237,39 @@ def normalized_folder(folder: str) -> str:
     return os.path.normcase(os.path.realpath(expanded))
 
 
+def read_ignore_list() -> list[str]:
+    try:
+        with open(IGNORE_FILE, encoding="utf-8") as f:
+            folders = [line.strip() for line in f
+                       if line.strip() and not line.lstrip().startswith("#")]
+    except FileNotFoundError:
+        if not os.path.lexists(IGNORE_FILE):
+            return []
+        raise
+    return [normalized_folder(folder) for folder in folders]
+
+
+def is_listed(cwd: str, ignored: list[str]) -> bool:
+    if not ignored:
+        return False
+    current = normalized_folder(cwd)
+    for folder in ignored:
+        try:
+            matches = os.path.commonpath((current, folder)) == folder
+        except ValueError:
+            continue
+        if matches:
+            log(f"skipping ignored folder: {os.path.basename(current) or current!r}")
+            return True
+    return False
+
+
 def is_ignored_folder(cwd: str) -> bool:
     try:
-        try:
-            with open(IGNORE_FILE, encoding="utf-8") as f:
-                folders = [line.strip() for line in f
-                           if line.strip() and not line.lstrip().startswith("#")]
-        except FileNotFoundError:
-            if not os.path.lexists(IGNORE_FILE):
-                return False
-            raise
-        if not folders:
-            return False
-        current = normalized_folder(cwd)
-        ignored = [normalized_folder(folder) for folder in folders]
-        for folder in ignored:
-            try:
-                matches = os.path.commonpath((current, folder)) == folder
-            except ValueError:
-                continue
-            if matches:
-                log(f"skipping ignored folder: {os.path.basename(current) or current!r}")
-                return True
+        return is_listed(cwd, read_ignore_list())
     except (OSError, ValueError):
         log("capture skipped: could not read or validate ~/.pulse/ignore")
         return True
-    return False
 
 
 def load_env() -> tuple[str | None, str | None]:
@@ -265,6 +372,15 @@ def extract_user_text(entry: dict) -> str | None:
     return None
 
 
+def extract_queued_text(entry: dict) -> str | None:
+    queued = entry.get("attachment")
+    if not isinstance(queued, dict) or queued.get("type") != "queued_command" \
+            or queued.get("commandMode") != "prompt":
+        return None
+    return extract_user_text({"isMeta": queued.get("isMeta"),
+                              "message": {"content": queued.get("prompt")}})
+
+
 def drop_filtered(value):
     if isinstance(value, dict):
         return {k: drop_filtered(v) for k, v in value.items() if k not in FILTERED_TOOL_FIELDS}
@@ -276,8 +392,6 @@ def drop_filtered(value):
 def render_assistant(parsed: list[dict], start: int) -> tuple[str, str | None]:
     parts: list[str] = []
     model: str | None = None
-    enqueue_count = 0
-    task_noti_count = 0
     last_was_task_noti = False
 
     for i in range(start + 1, len(parsed)):
@@ -285,7 +399,7 @@ def render_assistant(parsed: list[dict], start: int) -> tuple[str, str | None]:
         et = entry.get("type", "")
         if et == "assistant":
             last_was_task_noti = False
-            if model is None:
+            if model is None and message_of(entry).get("model") != SYNTHETIC_MODEL:
                 model = message_of(entry).get("model")
             for b in message_of(entry).get("content") or []:
                 if not isinstance(b, dict):
@@ -304,21 +418,16 @@ def render_assistant(parsed: list[dict], start: int) -> tuple[str, str | None]:
                         if kept:
                             parts.append(", ".join(kept))
                     parts.append("</tool_use>\n")
-        elif et == "queue-operation" and entry.get("operation") == "enqueue":
-            enqueue_count += 1
         elif et == "user" or "permissionMode" in entry:
             if "<task-notification>" in content_text(message_of(entry).get("content")):
-                task_noti_count += 1
                 last_was_task_noti = True
 
-    if enqueue_count and enqueue_count != task_noti_count:
-        return "", None
     if last_was_task_noti:
         return "", None
     return "\n".join(parts).strip(), model or "claude-code"
 
 
-def extract_from_transcript(path: str) -> tuple[str | None, str | None, str | None]:
+def extract_from_transcript(path: str, prompt_id: str | None = None) -> tuple[str | None, str | None, str | None]:
     parsed = []
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -331,28 +440,24 @@ def extract_from_transcript(path: str) -> tuple[str | None, str | None, str | No
                 continue
             if isinstance(entry, dict):
                 parsed.append(entry)
-    if not parsed:
-        return None, None, None
 
-    last_user_idx = -1
-    last_user_text: str | None = None
-    for i in range(len(parsed) - 1, -1, -1):
-        entry = parsed[i]
-        if entry.get("type") != "user" and "permissionMode" not in entry:
-            continue
-        text = extract_user_text(entry)
-        if text:
-            last_user_idx = i
-            last_user_text = text
-            break
-
-    if last_user_idx == -1 or last_user_text is None:
+    prompts = [(i, text) for i, entry in enumerate(parsed)
+               if (entry.get("type") == "user" or "permissionMode" in entry)
+               and (text := extract_user_text(entry))]
+    if not prompts:
         return None, None, None
+    matching = [n for n, (i, _) in enumerate(prompts)
+                if prompt_id and parsed[i].get("promptId") == prompt_id]
+    current = matching[-1] if matching else len(prompts) - 1
+    start, typed = prompts[current]
+    if current + 1 < len(prompts):
+        parsed = parsed[:prompts[current + 1][0]]
 
-    response, model = render_assistant(parsed, last_user_idx)
-    if not response and (model is None or last_user_text.startswith("/")):
+    response, model = render_assistant(parsed, start)
+    if not response and (model is None or typed.startswith("/")):
         return None, None, None
-    return last_user_text, response, model
+    queued = [text for entry in parsed[start + 1:] if (text := extract_queued_text(entry))]
+    return "\n\n".join([typed, *queued]), response, model
 
 
 def post_event(url: str, token: str, payload: dict) -> None:
@@ -366,11 +471,118 @@ def post_event(url: str, token: str, payload: dict) -> None:
         },
         method="POST",
     )
-    with urlopen(req, timeout=10) as resp:
+    with urlopen(req, timeout=POST_TIMEOUT_SECONDS) as resp:
+        try:
+            stored = json.loads(resp.read()).get("ok") is True
+        except (ValueError, AttributeError):
+            stored = False
+        if not stored:
+            raise URLError("the reply did not come from Pulse")
         log(
-            f"sent prompt={len(payload['message'])}c "
+            f"sent prompt={len(payload.get('message') or '')}c "
             f"response={len(payload.get('response') or '')}c status={resp.status}"
         )
+
+
+def remove_file(path: str) -> None:
+    with suppress(OSError):
+        os.remove(path)
+
+
+def outbox_files() -> list[tuple[int, str, int]]:
+    files = []
+    with suppress(OSError):
+        for name in os.listdir(OUTBOX_DIR):
+            path = os.path.join(OUTBOX_DIR, name)
+            with suppress(OSError):
+                info = os.stat(path)
+                files.append((info.st_mtime_ns, path, info.st_size))
+    return sorted(files)
+
+
+def save_to_outbox(payload: dict) -> str:
+    path = os.path.join(OUTBOX_DIR, f"{payload['event_id']}.json")
+    partial = os.path.join(OUTBOX_DIR, f"{payload['event_id']}.{os.getpid()}.tmp")
+    try:
+        os.makedirs(OUTBOX_DIR, mode=0o700, exist_ok=True)
+        fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        os.replace(partial, path)
+    except OSError as e:
+        log(f"could not save the event to the outbox: {type(e).__name__} {e.strerror}")
+        remove_file(partial)
+    return path
+
+
+def trim_outbox() -> None:
+    for modified_ns, path, _ in outbox_files():
+        if path.endswith(".tmp") and time.time() - modified_ns / 1e9 > MAX_PARTIAL_FILE_SECONDS:
+            remove_file(path)
+    files = outbox_files()
+    excess = sum(size for _, _, size in files) - MAX_OUTBOX_BYTES
+    for _, path, size in files:
+        if excess <= 0:
+            return
+        log("outbox is full, deleted its oldest event")
+        remove_file(path)
+        excess -= size
+
+
+def deliver(url: str, token: str, payload: dict, path: str) -> str:
+    try:
+        post_event(url, token, payload)
+    except HTTPError as e:
+        if e.code not in NEVER_ACCEPTED_STATUSES:
+            log(f"POST failed: HTTP {e.code}")
+            return "failed"
+        log(f"POST refused for good: HTTP {e.code}, event dropped")
+        remove_file(path)
+        return "refused"
+    except Exception as e:
+        log(f"POST failed: {type(e).__name__} {getattr(e, 'reason', '')}".rstrip())
+        return "unreachable"
+    remove_file(path)
+    return "delivered"
+
+
+def send_backlog(url: str, token: str, started: float) -> None:
+    try:
+        ignored = read_ignore_list()
+    except (OSError, ValueError):
+        log("waiting turns not sent: could not read or validate ~/.pulse/ignore")
+        return
+    sends = 0
+    for _, path, _ in outbox_files():
+        if sends == MAX_BACKLOG_SENDS or time.monotonic() - started >= BACKLOG_SECONDS:
+            return
+        if not path.endswith(".json"):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                payload = json.load(f)
+        except OSError:
+            continue
+        except (ValueError, RecursionError):
+            payload = None
+        if not isinstance(payload, dict):
+            log("deleted an outbox file that is not a valid event")
+            remove_file(path)
+            continue
+        try:
+            listed = is_listed(payload.get("project_path"), ignored)
+        except (OSError, ValueError):
+            continue
+        if listed:
+            remove_file(path)
+            continue
+        sends += 1
+        outcome = deliver(url, token, payload, path)
+        if outcome in ("failed", "unreachable"):
+            with suppress(OSError):
+                os.utime(path)
+        if outcome == "unreachable":
+            return
 
 
 def claude_code_folder(hook_input: dict) -> str:
@@ -382,7 +594,8 @@ def claude_code_turn(hook_input: dict) -> dict | None:
     if not transcript_path or not os.path.isfile(transcript_path):
         log(f"transcript not found: {transcript_path}")
         return None
-    prompt, response, model = extract_from_transcript(transcript_path)
+    prompt, response, model = extract_from_transcript(
+        transcript_path, hook_input.get("prompt_id"))
     if not prompt:
         log("no real user prompt found, skipping")
         return None
@@ -397,12 +610,14 @@ ADAPTERS = {
 
 def build_event(source: str, cwd: str, turn: dict) -> dict:
     project, username = get_git_info(cwd)
+    prompt, response = (turn[field].encode("utf-8", "replace").decode("utf-8")
+                        for field in ("prompt", "response"))
     return {
         "username": username,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "event_id": make_event_id(turn["session_id"], turn["prompt"], turn["response"]),
-        "message": truncate(redact(turn["prompt"])),
-        "response": truncate(redact(turn["response"])),
+        "event_id": make_event_id(turn["session_id"], prompt, response),
+        "message": truncate(redact(prompt)),
+        "response": truncate(redact(response)),
         "project": project,
         "project_path": cwd,
         "session_id": turn["session_id"],
@@ -457,10 +672,11 @@ def main(argv: list[str] | None = None) -> None:
     if payload is None:
         return
 
-    try:
-        post_event(url, token, payload)
-    except Exception as e:
-        log(f"POST failed: {e}")
+    path = save_to_outbox(payload)
+    trim_outbox()
+    started = time.monotonic()
+    if deliver(url, token, payload, path) == "delivered":
+        send_backlog(url, token, started)
 
 
 if __name__ == "__main__":

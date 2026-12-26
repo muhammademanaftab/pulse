@@ -8,8 +8,8 @@ map. Eman drives the work directly in conversation.
 Pulse is an open-source memory engine for AI-assisted work, built around Claude Code. It
 captures every Claude Code turn to the user's own Convex deployment, then a nightly
 digest turns each day into an Obsidian-style daily note in the user's notes git repo.
-A weekly synthesizer rolls the daily notes into one weekly note. Future: output
-heads (devlog, standup, brag doc). It is a
+A weekly synthesizer rolls the daily notes into one weekly note, and the posts and
+standup skills draft from the notes. It is a
 genericized public extraction of a private agent pipeline.
 
 Built by Muhammad Eman Aftab (GitHub: muhammademanaftab). Solo project.
@@ -20,23 +20,28 @@ This is deliberately not packaged as a plugin. Distribution is "clone the repo +
 run a setup script" (capture) and "a cloud routine that clones the repo and runs the
 digest SKILL" (notes), matching how Eman actually runs it.
 
-- **Capture (L0):** `skills/setup/capture.py` runs as a `Stop` hook in the user's
+- **Capture (L0):** `skills/setup/capture.py` runs as a `Stop` hook (and `StopFailure`, for
+  turns that end in an API error while the session stays open, on Claude Code 2.1.78 or
+  newer) in the user's
   `~/.claude/settings.json`, POSTing each turn to `{CONVEX_URL}/ingest`. Creds in
-  `~/.pulse/.env`. No-ops if unconfigured, always exits 0 (never breaks a session).
+  `~/.pulse/.env`. Failed sends wait in `~/.pulse/outbox` and later turns retry them.
+  No-ops if unconfigured, always exits 0 (never breaks a session).
   One adapter per tool (`ADAPTERS`, picked by `--source`) feeds a tool-blind core that
   redacts and sends; only `claude-code` exists so far (roadmap: issue #61).
 - **Setup:** `skills/setup/SKILL.md` (agent-driven runbook) + `skills/setup/install.py`
   (re-runnable, stdlib only). install.py deploys the backend, writes `~/.pulse/.env`,
-  copies capture.py to `~/.pulse/hooks/pulse-capture.py`, and safely merges the `Stop`
-  hook into `settings.json`. The user only does the Convex browser login.
+  copies capture.py to `~/.pulse/hooks/pulse-capture.py`, and safely merges the
+  hooks into `settings.json`. The user only does the Convex browser login.
 - **Backend (L1):** `backend/` is a per-user Convex deployment. A `prompts`
   table + HTTP API (`/ingest`, `/unprocessed`, `/all`, `/mark-processed`), Bearer
   auth via `INGEST_TOKEN`.
-- **Digest (L3):** `skills/digest/digest.py` (subcommands `fetch`, `render-block`,
+- **Digest (L3):** `skills/digest/digest.py` (subcommands `pending`, `fetch`, `render-block`,
   `month-links`, `open-loops`, `carry-forward`, `lint`, `coverage`, `check-links`, `mark-processed`) + `skills/digest/SKILL.md` (the
   LLM runbook, read by the routine; paths are repo-relative). Writes an Obsidian daily
   note to the user's notes repo, links it into a month hub + index, runs the three
-  gates and a reviewer subagent, then commits/pushes and marks rows processed.
+  gates and a reviewer subagent, then commits/pushes and marks rows processed. With the
+  argument `pending` (what the routine uses) it does this for each past day that still has
+  unprocessed rows: 14 days back, the 3 most recent per run, the oldest of those first.
 - **Projects:** `skills/projects/projects.py sync` builds one page per project from the
   daily notes (kept About paragraph, everything else regenerated) and relinks the daily
   notes to it. The digest runs it after each note.
@@ -46,8 +51,8 @@ digest SKILL" (notes), matching how Eman actually runs it.
   LinkedIn post and an X thread from the weekly note. Drafts only, never posts.
 - **Recall:** `skills/recall/recall.py search` + SKILL.md answer questions from the notes.
   `install.py recall` installs it to `~/.claude/skills/pulse-recall/`.
-- **Routines:** `routines/` holds claude.ai cloud routines (`digest.md` nightly,
-  `synth.md` and `posts.md` weekly) that clone the repo at a pinned tag and run with the machine off.
+- **Routines:** `routines/` holds claude.ai cloud routines (`digest.md` nightly, in the early
+  morning; `synth.md` and `posts.md` weekly, on Monday after it) that clone the repo at a pinned tag and run with the machine off.
 - **Shared:** `skills/shared/common.py` holds what the skill scripts share (config,
   timezone, the linking rule, reading daily notes, hub + index wiring); `skills/shared/humanizer.md` is the
   one tone guide. A new skill is one folder under `skills/` that imports `common`.
@@ -67,9 +72,8 @@ its note is confirmed pushed.
   gates, and reviewer subagent. Public repo is live. CI compiles the scripts and
   exercises the linking rule, gates, and the synth parser.
 - **Done since:** project pages, recall, and the post writer (v0.3.0).
-- **Not built yet:** skills tracking, semantic memory, redaction beyond the pattern
-  list in `capture.py` (nothing reviews a note for private details before it is pushed),
-  and the other output heads (devlog/standup/bragdoc).
+- **Not built yet:** skills tracking, semantic memory, and redaction beyond the pattern
+  list in `capture.py` (nothing reviews a note for private details before it is pushed).
 - **Biggest unknown:** claude.ai-sandbox git-push auth, proven on the first real
   routine run.
 - Working branch: `develop`.

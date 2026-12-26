@@ -6,7 +6,7 @@ Stdlib only, no test framework: plain asserts, runnable directly.
     python3 tests/test_digest.py
 
 Covers the typed-bullet lint, open-loop carry-forward, scratch-folder label
-folding, and the before-noon deferral.
+folding, the before-noon deferral, and finding days still to digest.
 """
 from __future__ import annotations
 
@@ -16,9 +16,13 @@ import io
 import json
 import os
 import re
+import socket
 import sys
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -329,6 +333,30 @@ def test_open_loops_keeps_closed_items_and_reads_legacy_next():
     assert run_open_loops(os.path.join(root, "2026-06", "draft.md")) == (1, None)
 
 
+def test_a_redone_note_gets_its_own_open_items_back_and_must_keep_them():
+    item = "- [ ] Add the preview button to mobile. (Web App, since Jun 2)"
+    done = "- [x] Add the preview button to mobile. (Web App, since Jun 2, done Jun 3)"
+    later = GOOD.replace("- Open: Add the preview button to mobile.\n", "").replace(item, done)
+    root = vault_with({"2026-06-02": GOOD, "2026-06-03": later})
+    path = note_path(root, "2026-06-02")
+    _, out = run_open_loops(path)
+    assert out["open_in_existing"] == [item] and out["closed_in_existing"] == [], out
+    loops = os.path.join(root, "loops.json")
+    with open(loops, "w", encoding="utf-8") as f:
+        json.dump(out, f)
+    run = lambda: dg.cmd_lint(type("A", (), {"notes": [path], "allow_legacy": False, "loops_json": loops}))
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+        assert run() == 0, err.getvalue()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(GOOD.replace("Add the preview button to mobile.", "Put the preview button on phones."))
+        assert run() == 1
+    assert "already open in this note is missing" in err.getvalue(), err.getvalue()
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(GOOD)
+    assert "CARRIED" not in carry_forward(path)
+    assert dg.read_note(note_path(root, "2026-06-03")) == later
+
+
 def test_since_age_wraps_the_year():
     assert dg.since_age("Dec 30", "2027-01-02") == 3
     assert dg.since_age("Jun 2", "2026-06-02") == 0
@@ -380,6 +408,27 @@ def test_backfill_that_closes_an_item_closes_it_in_later_notes():
         problems = lint(dg.read_note(note_path(root, d)), root=root, date=d)
         assert problems == [], (d, problems)
     assert "CLOSED" not in carry_forward(note_path(root, "2026-06-03"))
+
+
+def test_closing_a_carried_item_in_a_later_note_removes_it_from_the_notes_after():
+    item = "- [ ] Add the preview button to mobile. (Web App, since Jun 2)"
+    later = GOOD.replace("- Open: Add the preview button to mobile.\n", "").replace(item, "- None.")
+    root = vault_with({"2026-06-02": GOOD, "2026-06-03": later, "2026-06-04": later, "2026-06-05": later})
+    out = carry_forward(note_path(root, "2026-06-02"))
+    assert out.count("CARRIED 1 item(s)") == 3 and out.count(f"\n  {item}") == 3, out
+    done_on = note_path(root, "2026-06-04")
+    text = dg.read_note(done_on)
+    with open(done_on, "w", encoding="utf-8") as f:
+        f.write(text.replace(item, item.replace("[ ]", "[x]").replace("Jun 2)", "Jun 2, done Jun 4)")))
+    out = carry_forward(done_on)
+    assert "CARRIED" not in out and out.count("CLOSED 1 item(s)") == 1, out
+    states = [dg.loop_items(dg.loops_of(note_path(root, f"2026-06-0{d}"))) for d in (3, 4, 5)]
+    text = "Add the preview button to mobile."
+    assert states == [{text: " "}, {text: "x"}, {}], states
+    for d in ("2026-06-02", "2026-06-03", "2026-06-04", "2026-06-05"):
+        problems = lint(dg.read_note(note_path(root, d)), root=root, date=d)
+        assert problems == [], (d, problems)
+    assert carry_forward(note_path(root, "2026-06-02")) == ""
 
 
 def test_an_item_reopened_later_is_not_closed_by_a_backfill():
@@ -495,6 +544,124 @@ def with_fake_convex(fn, respond):
         for k, v in old_env.items():
             os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
     return seen
+
+
+def run_pending(now, rows, days=14, limit=3, broken=None):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    def respond(req):
+        url = urlparse(req.full_url)
+        assert url.path == "/unprocessed" and req.get_header("Authorization") == "Bearer t", req.full_url
+        q = parse_qs(url.query)
+        start, end = int(q["startTs"][0]), int(q["endTs"][0])
+        windows.append((start, end))
+        if start in (broken or {}):
+            raise broken[start]
+        return {"rows": [{"_id": str(ts), "ts": ts} for ts in rows if start <= ts < end]}
+
+    windows, result = [], {}
+    out, err = io.StringIO(), io.StringIO()
+
+    def run():
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            result["rc"] = dg.cmd_pending(type("A", (), {"days": days, "limit": limit}))
+
+    old_datetime, old_tz = dg.datetime, dg.get_tz
+    dg.datetime, dg.get_tz = Clock, lambda cfg: now.tzinfo
+    try:
+        with_fake_convex(run, respond)
+    finally:
+        dg.datetime, dg.get_tz = old_datetime, old_tz
+    return result["rc"], out.getvalue().split("\n")[:-1], err.getvalue(), windows
+
+
+def ms(*when, tz=timezone.utc) -> int:
+    return int(datetime(*when, tzinfo=tz).timestamp() * 1000)
+
+
+def test_pending_lists_missed_days_oldest_first_without_today():
+    now = datetime(2026, 6, 10, 4, 7, tzinfo=timezone.utc)
+    rows = [ms(2026, 6, 10, 1), ms(2026, 6, 9, 23, 59), ms(2026, 6, 7), ms(2026, 6, 7, 9), ms(2026, 5, 26, 12)]
+    rc, dates, err, windows = run_pending(now, rows)
+    assert (rc, dates, err) == (0, ["2026-06-07", "2026-06-09"], ""), (rc, dates, err)
+    assert len(windows) == 14 and all(end - start == 86400000 for start, end in windows), windows
+    assert run_pending(now, rows, days=15)[1] == ["2026-05-26", "2026-06-07", "2026-06-09"]
+
+
+def test_pending_keeps_the_most_recent_days_when_over_the_limit():
+    now = datetime(2026, 6, 10, 4, 7, tzinfo=timezone.utc)
+    rows = [ms(2026, 6, d, 12) for d in range(1, 10)]
+    assert run_pending(now, rows)[1] == ["2026-06-07", "2026-06-08", "2026-06-09"]
+    assert run_pending(now, rows, limit=1)[1] == ["2026-06-09"]
+
+
+def test_pending_prints_nothing_when_all_is_digested():
+    now = datetime(2026, 6, 10, 4, 7, tzinfo=timezone.utc)
+    assert run_pending(now, [ms(2026, 6, 10, 2)])[:3] == (0, [], "")
+
+
+def test_pending_reports_a_day_it_cannot_check_and_still_lists_the_others():
+    now = datetime(2026, 6, 10, 4, 7, tzinfo=timezone.utc)
+    rows = [ms(2026, 6, 9, 12), ms(2026, 6, 7, 12)]
+    refused = HTTPError("https://x.example", 500, "boom", {}, None)
+    rc, dates, err, windows = run_pending(now, rows, broken={ms(2026, 6, 8): refused})
+    assert (rc, dates, len(windows)) == (1, ["2026-06-07", "2026-06-09"], 14), (rc, dates, windows)
+    assert json.loads(err) == {"error": "fetch failed: HTTP Error 500: boom", "date": "2026-06-08"}, err
+
+
+def test_pending_stops_at_the_first_timeout_or_connection_error():
+    now = datetime(2026, 6, 10, 4, 7, tzinfo=timezone.utc)
+    rows = [ms(2026, 6, 9, 12), ms(2026, 6, 7, 12)]
+    for error in (socket.timeout("timed out"), URLError("no route to host"), ConnectionResetError("reset")):
+        rc, dates, err, windows = run_pending(now, rows, broken={ms(2026, 6, 8): error})
+        assert (rc, dates, len(windows)) == (1, ["2026-06-09"], 2), (error, rc, dates, len(windows))
+        assert json.loads(err)["date"] == "2026-06-08" and "older days were not checked" in err, err
+
+
+def test_pending_refuses_days_or_limit_below_one():
+    for option in ("--days", "--limit"):
+        for value in ("0", "-3"):
+            with patch.object(sys, "argv", ["digest.py", "pending", option, value]), \
+                    patch.object(dg, "cmd_pending", lambda args: 0), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    dg.main()
+                    raise AssertionError(f"{option} {value} was accepted")
+                except SystemExit as e:
+                    assert e.code == 2 and "must be 1 or more" in err.getvalue(), err.getvalue()
+
+
+def test_pending_uses_local_days_of_23_and_25_hours():
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("Europe/Berlin")
+    except Exception:
+        print("   skipped: no timezone data on this machine")
+        return
+    hour = 3600000
+    for day, hours in ((datetime(2026, 3, 29), 23), (datetime(2026, 10, 25), 25)):
+        last, after = day + timedelta(hours=23, minutes=59), day + timedelta(days=1)
+        now = (after + timedelta(hours=4)).replace(tzinfo=tz)
+        rows = [int(t.replace(tzinfo=tz).timestamp() * 1000) for t in (last, after)]
+        _, dates, _, windows = run_pending(now, rows)
+        assert dates == [day.strftime("%Y-%m-%d")], dates
+        assert windows[0][1] - windows[0][0] == hours * hour, windows[0]
+        assert all(older[1] == newer[0] for newer, older in zip(windows, windows[1:])), windows
+
+
+def test_pending_without_credentials_or_https_is_an_error():
+    now = datetime(2026, 6, 10, 4, 7, tzinfo=timezone.utc)
+    old = dg.load_convex_env
+    try:
+        for creds, needle in (((None, None), "no CONVEX_URL"), (("http://x.example", "t"), "https://")):
+            dg.load_convex_env = lambda: creds
+            rc, dates, err, windows = run_pending(now, [ms(2026, 6, 9)])
+            assert (rc, dates, windows) == (2, [], []) and needle in json.loads(err)["error"], (rc, err)
+    finally:
+        dg.load_convex_env = old
 
 
 def test_install_probe_row_is_marked_but_never_digested():

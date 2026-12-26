@@ -167,8 +167,8 @@ forgotten. Only `- [ ]` and `- [x]` lines count; anything else fails lint.
 1. Run `digest.py open-loops --note <note_path>` before writing the note. It
    prints JSON: `previous_note` (its path, or null), `carry` (that note's open
    items, each with `text`, `project`, `since`, `age_days`), `legacy_next` (that
-   note's `## Next` items when it predates Open loops), and `closed_in_existing` (items
-   already closed in this date's note, by hand or by an earlier run, before it is
+   note's `## Next` items when it predates Open loops), and `open_in_existing` and
+   `closed_in_existing` (the full lines already in this date's note before it is
    regenerated).
 2. Every `carry` item appears again, with its text unchanged (lint):
    - still open: `- [ ] <text> (<Project>, since <original date>)`. If today moved
@@ -193,7 +193,12 @@ forgotten. Only `- [ ]` and `- [x]` lines count; anything else fails lint.
    write each one back as it is (lint checks it stays closed), and do not write
    it as `Open:` in the Work log, even if the rows still show it unfinished. If a tag has no
    `done` or `dropped` yet, add `done <Mon D>` with this note's date.
-5. Add an open item for every `Open:` bullet in today's Work log.
+   **Open items keep their text.** Every `open_in_existing` item appears again with its
+   exact text and `since` date (lint checks the text): open, done, or dropped. A later
+   note may have closed it already, and only the same text matches. If the rows do not
+   support it at all, drop it: `dropped <Mon D>: not in the sessions`.
+5. Add an open item for every `Open:` bullet in today's Work log, unless it is one of
+   the items above: then the bullet uses that item's exact text.
 6. For each `legacy_next` item the Work log does not show done today, add an open
    item `(<Project>, since <Mon D of that note>)`. Leave out ones done today.
 7. If Open loops has no items at all, write `- None.` (lint: never leave it empty).
@@ -201,7 +206,8 @@ forgotten. Only `- [ ]` and `- [x]` lines count; anything else fails lint.
 Closed (`[x]`) items appear only on the day they close. When an older day is
 backfilled, `digest.py carry-forward` copies its new open items into every later
 note that does not have them yet, and removes from those notes any item the
-backfilled day closed.
+backfilled day closed. If a later Work log shows a copied item done, it is closed in
+that note, and `carry-forward` run on that note removes it from the ones after.
 
 Only real follow-ups belong here: something a person still has to do or decide.
 Short-lived states ("render in progress") are not open items; describe them in the
