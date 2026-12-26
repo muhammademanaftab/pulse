@@ -46,6 +46,10 @@ def write_transcript(entries: list[dict]) -> str:
     return path
 
 
+def from_transcript(path, *prompt_id):
+    return cap.extract_turn(cap.read_transcript(path), *prompt_id)[:3]
+
+
 def user(text) -> dict:
     return {"type": "user", "message": {"content": text}}
 
@@ -61,7 +65,7 @@ def test_extracts_last_prompt_and_response():
         user("second prompt"),
         assistant([{"type": "text", "text": "second answer"}]),
     ])
-    prompt, response, model = cap.extract_from_transcript(path)
+    prompt, response, model = from_transcript(path)
     os.unlink(path)
     assert prompt == "second prompt", prompt
     assert "second answer" in response, response
@@ -74,7 +78,7 @@ def test_skips_auto_injected_prompts():
         assistant([{"type": "text", "text": "answer"}]),
         user("<system-reminder>background context</system-reminder>"),
     ])
-    prompt, _, _ = cap.extract_from_transcript(path)
+    prompt, _, _ = from_transcript(path)
     os.unlink(path)
     assert prompt == "real question", prompt
 
@@ -89,7 +93,7 @@ def test_tool_use_filtering():
              "input": {"file_path": "/x.py", "old_string": "a", "new_string": "b"}},
         ]),
     ])
-    _, response, _ = cap.extract_from_transcript(path)
+    _, response, _ = from_transcript(path)
     os.unlink(path)
     assert "command: ls -la" in response, response
     assert "file_path: /x.py" in response, response
@@ -105,7 +109,7 @@ def test_thinking_captured():
             {"type": "text", "text": "the answer"},
         ]),
     ])
-    _, response, _ = cap.extract_from_transcript(path)
+    _, response, _ = from_transcript(path)
     os.unlink(path)
     assert "<thinking>" in response and "let me reason" in response, response
 
@@ -133,7 +137,7 @@ NOTIFICATION = "<task-notification>\n<task-id>t1</task-id>\n</task-notification>
 def extract(entries, *prompt_id):
     path = write_transcript(entries)
     try:
-        return cap.extract_from_transcript(path, *prompt_id)
+        return from_transcript(path, *prompt_id)
     finally:
         os.unlink(path)
 
@@ -291,7 +295,7 @@ def test_non_ascii_transcript_on_non_utf8_locale():
 
     cap.open = cp1252_default_open
     try:
-        prompt, response, _ = cap.extract_from_transcript(path)
+        prompt, response, _ = from_transcript(path)
     finally:
         del cap.open
         os.unlink(path)
@@ -301,7 +305,7 @@ def test_non_ascii_transcript_on_non_utf8_locale():
 
 def test_empty_transcript():
     path = write_transcript([])
-    result = cap.extract_from_transcript(path)
+    result = from_transcript(path)
     os.unlink(path)
     assert result == (None, None, None), result
 
@@ -573,7 +577,7 @@ def test_skill_turn_records_the_command_not_the_skill_body():
          "message": {"content": [{"type": "text", "text": "Base directory for this skill: /x\nSKILL BODY"}]}},
         assistant([{"type": "text", "text": "reviewing"}]),
     ])
-    prompt, response, _ = cap.extract_from_transcript(path)
+    prompt, response, _ = from_transcript(path)
     os.unlink(path)
     assert prompt == "/review the login bug", prompt
     assert "reviewing" in response and "earlier answer" not in response, response
@@ -586,7 +590,7 @@ def test_compact_summary_is_not_a_prompt():
         {"type": "user", "isCompactSummary": True,
          "message": {"content": "This session is being continued from a previous conversation"}},
     ])
-    prompt, _, _ = cap.extract_from_transcript(path)
+    prompt, _, _ = from_transcript(path)
     os.unlink(path)
     assert prompt == "real question", prompt
 
@@ -598,7 +602,7 @@ def test_local_command_without_a_response_is_skipped():
         user("<command-name>/cost</command-name>"),
         user("<local-command-stdout>$0.12</local-command-stdout>"),
     ])
-    result = cap.extract_from_transcript(path)
+    result = from_transcript(path)
     os.unlink(path)
     assert result == (None, None, None), result
 
@@ -613,7 +617,7 @@ def test_nested_edit_payloads_are_dropped():
              "input": {"notebook_path": "/n.ipynb", "new_source": "NBSRC"}},
         ]),
     ])
-    _, response, _ = cap.extract_from_transcript(path)
+    _, response, _ = from_transcript(path)
     os.unlink(path)
     assert "file_path: /c.py" in response and "notebook_path: /n.ipynb" in response, response
     assert not any(leak in response for leak in ("OLDM", "NEWM", "NBSRC")), response
@@ -628,7 +632,7 @@ def test_load_env_refuses_http():
     cap.ENV_FILE = env_path
     cap.LOG_FILE = os.path.join(env_dir, "capture.log")
     try:
-        assert cap.load_env() == (None, None)
+        assert cap.load_env() == (None, None, False)
     finally:
         cap.ENV_FILE, cap.LOG_FILE = old_env, old_log
 
@@ -641,6 +645,7 @@ def test_event_id_stable_across_refires():
     assert a == b
     assert len({a, c, d}) == 3
     assert len(a) == 32 and all(ch in "0123456789abcdef" for ch in a)
+    assert cap.make_event_id(None, "p", "r") == cap.make_event_id("None", "p", "r")
 
 
 def test_clean_text_passthrough():
@@ -738,10 +743,10 @@ def test_ignored_turn_never_reads_transcript_or_sends_event():
             f.write(root + "\n")
         hook = {"cwd": root, "session_id": "not-for-log", "transcript_path": "not-for-log.jsonl"}
         with patch.object(cap, "IGNORE_FILE", ignore), \
-                patch.object(cap, "load_env", return_value=("https://example.invalid", "fake")), \
+                patch.object(cap, "load_env", return_value=("https://example.invalid", "fake", False)), \
                 patch.object(cap, "sys", SimpleNamespace(stdin=SimpleNamespace(
                     buffer=io.BytesIO(json.dumps(hook).encode("utf-8"))))), \
-                patch.object(cap, "extract_from_transcript") as extract, \
+                patch.object(cap, "read_transcript") as extract, \
                 patch.object(cap, "post_event") as post, \
                 patch.object(cap, "get_git_info") as git, patch.object(cap, "log") as logged:
             cap.main()
@@ -759,7 +764,7 @@ def test_unlisted_turn_still_captures():
             f.write(json.dumps(assistant([{"type": "text", "text": "synthetic reply"}])) + "\n")
         hook = {"cwd": root, "session_id": "fake-session", "transcript_path": transcript}
         with patch.object(cap, "IGNORE_FILE", os.path.join(root, "missing-ignore")), \
-                patch.object(cap, "load_env", return_value=("https://example.invalid", "fake")), \
+                patch.object(cap, "load_env", return_value=("https://example.invalid", "fake", False)), \
                 patch.object(cap, "sys", SimpleNamespace(stdin=SimpleNamespace(
                     buffer=io.BytesIO(json.dumps(hook).encode("utf-8"))))), \
                 patch.object(cap, "get_git_info", return_value=("project", "user")), \
@@ -863,7 +868,7 @@ def test_hook_run_as_a_process_reads_its_source_and_stays_silent():
 
 
 def run_main(hook: dict, argv=None):
-    with patch.object(cap, "load_env", return_value=("https://example.invalid", "fake")), \
+    with patch.object(cap, "load_env", return_value=("https://example.invalid", "fake", False)), \
             patch.object(cap, "sys", SimpleNamespace(stdin=SimpleNamespace(
                 buffer=io.BytesIO(json.dumps(hook).encode("utf-8"))))), \
             patch.object(cap, "get_git_info", return_value=("project", "user")), \
@@ -945,12 +950,13 @@ OFFLINE = URLError(ConnectionRefusedError("connection refused"))
 
 
 @contextlib.contextmanager
-def pulse_home(server):
+def pulse_home(server, updates_turns=False):
     with tempfile.TemporaryDirectory() as root:
         with patch.object(cap, "OUTBOX_DIR", os.path.join(root, "outbox")), \
                 patch.object(cap, "LOG_FILE", os.path.join(root, "capture.log")), \
                 patch.object(cap, "IGNORE_FILE", os.path.join(root, "ignore")), \
-                patch.object(cap, "load_env", return_value=("https://example.invalid", "fake-ingest-token")), \
+                patch.object(cap, "load_env",
+                             return_value=("https://example.invalid", "fake-ingest-token", updates_turns)), \
                 patch.object(cap, "get_git_info", return_value=("project", "user")), \
                 patch.object(cap, "urlopen", server):
             yield root
@@ -978,7 +984,7 @@ def queue_files(*names, project_path="/work/app"):
 
 
 def outbox() -> list[str]:
-    return [os.path.basename(path)[:-len(".json")] for _, path, _ in cap.outbox_files()]
+    return [os.path.basename(path).split(".")[0] for _, path, _ in cap.outbox_files()]
 
 
 def read_log() -> str:
@@ -991,11 +997,11 @@ def test_failed_post_keeps_the_redacted_turn_and_the_next_one_resends_it():
     with pulse_home(server) as root:
         lost = run_turn(root, "deploy with " + FAKE_SECRET, "used " + FAKE_SECRET + " x" * cap.MAX_FIELD_CHARS)
         assert outbox() == [lost], outbox()
-        with open(os.path.join(cap.OUTBOX_DIR, lost + ".json"), encoding="utf-8") as f:
+        with open(cap.outbox_files()[0][1], encoding="utf-8") as f:
             stored = f.read()
         assert FAKE_SECRET not in stored and "[REDACTED:token]" in stored
         assert set(json.loads(stored)) == EVENT_FIELDS
-        assert json.loads(stored)["response"].endswith("[TRUNCATED]")
+        assert "\n[TRUNCATED]\n" in json.loads(stored)["response"]
         current = run_turn(root)
         assert server.sent == [lost, current, lost], server.sent
         assert outbox() == [], outbox()
@@ -1026,7 +1032,7 @@ def test_outbox_files_are_private_and_moved_into_place():
         if os.name != "nt":
             assert moves[0][1] == 0o600, moves
             assert stat.S_IMODE(os.stat(cap.OUTBOX_DIR).st_mode) == 0o700
-        assert os.listdir(cap.OUTBOX_DIR) == [current + ".json"]
+        assert outbox() == [current] and os.listdir(cap.OUTBOX_DIR)[0].endswith(".json")
 
 
 def test_turn_is_sent_even_when_it_cannot_be_saved():
@@ -1192,7 +1198,7 @@ def test_outbox_over_the_cap_deletes_the_oldest():
         size = os.path.getsize(os.path.join(cap.OUTBOX_DIR, "a.json"))
         assert cap.MAX_OUTBOX_BYTES == 50 * 1024 * 1024
         first = run_turn(root)
-        current_size = os.path.getsize(os.path.join(cap.OUTBOX_DIR, first + ".json"))
+        current_size = cap.outbox_files()[-1][2]
         with patch.object(cap, "MAX_OUTBOX_BYTES", current_size + size):
             assert run_turn(root) == first
         assert outbox() == ["c", first], outbox()
@@ -1256,12 +1262,342 @@ def test_real_process_keeps_an_unsent_turn_and_queues_nothing_unconfigured():
             assert len(files) == expected, (env_text, files)
 
 
-def test_truncation():
-    big = "x" * (cap.MAX_FIELD_CHARS + 5000)
-    out = cap.truncate(big)
-    assert out.endswith("[TRUNCATED]"), out[-20:]
-    assert len(out) <= cap.MAX_FIELD_CHARS + len("\n[TRUNCATED]"), len(out)
-    assert cap.truncate("short") == "short"
+def test_truncation_keeps_the_start_and_the_end():
+    for extra in (1, 5000, 5001):
+        big = "START" + "x" * (cap.MAX_FIELD_CHARS + extra - 8) + "END"
+        out = cap.truncate(big)
+        assert out.startswith("STARTx") and out.endswith("xEND"), (out[:20], out[-20:])
+        assert out.count("\n[TRUNCATED]\n") == 1, extra
+        assert len(out) == cap.MAX_FIELD_CHARS + len("\n[TRUNCATED]\n"), len(out)
+    for fits in ("", "short", "x" * cap.MAX_FIELD_CHARS):
+        assert cap.truncate(fits) == fits
+
+
+def test_secret_across_a_truncation_cut_is_redacted_in_prompt_and_response():
+    half = cap.MAX_FIELD_CHARS // 2
+    for before, after in ((half - 10, half * 2), (half * 2, half - 10)):
+        value = "- " * (before // 2) + FAKE_SECRET + " -" * (after // 2)
+        turn = {"prompt": value, "response": value, "model": None, "session_id": "fake"}
+        with patch.object(cap, "get_git_info", return_value=("project", "user")):
+            event = cap.build_event("fake", "/work/app", turn)
+        for field in ("message", "response"):
+            assert "[TRUNCATED]" in event[field] and "a1B2" not in event[field], field
+
+
+def with_uuid(entry, uuid) -> dict:
+    return {**entry, "uuid": uuid}
+
+
+def event_of(entries, updates_turns=True, session="fake-session") -> dict:
+    path = write_transcript(entries)
+    try:
+        with patch.object(cap, "get_git_info", return_value=("project", "user")), \
+                patch.object(cap, "IGNORE_FILE", path + ".missing"):
+            return cap.capture("claude-code", {"cwd": "/work/app", "session_id": session,
+                                               "transcript_path": path}, updates_turns)
+    finally:
+        os.unlink(path)
+
+
+def test_turn_that_grows_keeps_its_id_when_the_backend_updates_turns():
+    turn = [with_uuid(user("fix it"), "u1"), assistant([text("half")])]
+    grown = turn + [queued("and this"), assistant([text("done")])]
+    first, second = event_of(turn), event_of(grown)
+    assert first["event_id"] == second["event_id"] == event_of(turn)["event_id"], (first, second)
+    assert "done" in second["response"] and len(first["event_id"]) == 32
+    again = event_of(grown + [with_uuid(user("fix it"), "u2"), assistant([text("half")])])
+    assert again["event_id"] != first["event_id"]
+    assert event_of(turn, session="other")["event_id"] != first["event_id"]
+
+
+def test_event_id_is_the_old_hash_unless_an_update_would_be_stored():
+    turn = [with_uuid(user("fix it"), "u1"), assistant([text("half")])]
+    old = cap.make_event_id("fake-session", "fix it", "half")
+    assert event_of(turn, updates_turns=False)["event_id"] == old
+    assert event_of([user("fix it"), turn[1]])["event_id"] == old
+    assert event_of([with_uuid(user("fix it"), 7), turn[1]])["event_id"] == old
+    for length, is_old in ((cap.MAX_FIELD_CHARS, False), (cap.MAX_FIELD_CHARS + 1, True)):
+        event = event_of([turn[0], assistant([text("x" * length)])])
+        hashed = cap.make_event_id("fake-session", "fix it", "x" * length)
+        assert (event["event_id"] == hashed) is is_old, length
+
+
+def test_env_file_says_whether_the_backend_updates_turns():
+    with tempfile.TemporaryDirectory() as root:
+        env = os.path.join(root, ".env")
+        for line, expected in (("", False), ("CONVEX_UPDATES_TURNS=1\n", True), ("CONVEX_UPDATES_TURNS=0\n", False)):
+            with open(env, "w", encoding="utf-8") as f:
+                f.write("CONVEX_URL=https://example.invalid\nCONVEX_TOKEN=fake\n" + line)
+            with patch.object(cap, "ENV_FILE", env):
+                assert cap.load_env() == ("https://example.invalid", "fake", expected), line
+
+
+def grow_turn(root, *answers):
+    path = os.path.join(root, "transcript.jsonl")
+    with open(path, "w", encoding="utf-8") as f:
+        for entry in (with_uuid(user("fix it"), "u1"), *(assistant([text(a)]) for a in answers)):
+            f.write(json.dumps(entry) + "\n")
+    hook = {"cwd": root, "session_id": "fake-session", "transcript_path": path}
+    with patch.object(cap.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(hook).encode("utf-8")))):
+        cap.main([])
+
+
+def waiting_responses() -> list[str]:
+    found = []
+    for _, path, _ in cap.outbox_files():
+        with open(path, encoding="utf-8") as f:
+            found.append(json.load(f)["response"])
+    return found
+
+
+def test_send_of_a_short_turn_does_not_delete_its_longer_version():
+    server = FakeServer(OFFLINE, 200, OFFLINE)
+    with pulse_home(server, updates_turns=True) as root:
+        def later_firing():
+            if len(server.sent) == 1:
+                grow_turn(root, "half", "done")
+
+        server.on_request = later_firing
+        grow_turn(root, "half")
+        assert len(set(server.sent)) == 1, server.sent
+        left = waiting_responses()
+        assert len(left) == 1 and "done" in left[0], left
+
+
+def test_both_versions_of_an_unsent_turn_wait_in_the_outbox():
+    with pulse_home(FakeServer(OFFLINE), updates_turns=True) as root:
+        grow_turn(root, "half")
+        grow_turn(root, "half", "done")
+        grow_turn(root, "half", "done")
+        assert sorted(map(len, waiting_responses())) == [len("half"), len("half\n\ndone")], waiting_responses()
+        assert len(set(outbox())) == 1, outbox()
+
+
+class LaggingFile:
+    """Stands in for the clock: each sleep adds the next lines to the transcript."""
+
+    def __init__(self, path, *later):
+        self.path, self.later, self.now, self.sleeps = path, list(later), 0.0, 0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.sleeps += 1
+        if self.later:
+            with open(self.path, "ab") as f:
+                f.write(self.later.pop(0))
+
+
+def lagging_turn(entries, last_message, *later, prompt_id="p1", **hook):
+    path = write_transcript(entries)
+    clock = LaggingFile(path, *(e if isinstance(e, bytes) else json.dumps(e).encode("utf-8") + b"\n" for e in later))
+    try:
+        with patch.object(cap, "time", clock), patch.object(cap, "log"):
+            turn = cap.claude_code_turn({"transcript_path": path, "session_id": "s", "prompt_id": prompt_id,
+                                         "last_assistant_message": last_message, **hook})
+    finally:
+        os.unlink(path)
+    return turn, clock
+
+
+def said(value, message_id=None, stop_reason=None) -> dict:
+    entry = assistant([text(value)])
+    entry["message"].update(id=message_id, stop_reason=stop_reason)
+    return entry
+
+
+BASH = {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}
+RESULT = {**tool_result("ok"), "promptId": "p1"}
+
+
+def test_turn_that_is_complete_in_the_transcript_does_not_wait():
+    earlier = [typed("before", "p0"), said("an answer")]
+    for entries, last_message in (
+            ([said("all  done\n\nbye ")], "all done\nbye"),
+            ([said("Done.", "m1"), assistant([BASH]), RESULT, said("Done.", "m2")], "Done."),
+            ([assistant([text("part one"), text("part two")])], "part one\npart two"),
+            ([said("part one", "m1"), said("part two", "m1")], "part two"),
+            ([said("part one", "m1"), said("part two", "m1")], "part one\n\npart two"),
+            ([said("all done"), {"type": "system"}, {"type": "attachment", "attachment": {"type": "hook"}}], "all done"),
+            ([said("all done"), typed("next prompt", "p2")], "all done"),
+            ([said("all done"), typed(NOTIFICATION, "p2"), said("noted")], "all done"),
+            ([API_ERROR], "API Error: 529 overloaded"),
+            ([said("half")], None), ([said("half")], ""), ([said("half")], " \n"), ([said("half")], ["x"])):
+        turn, clock = lagging_turn(earlier + [typed("go", "p1")] + entries, last_message)
+        assert clock.sleeps == 0, (entries, last_message)
+        plain, _ = lagging_turn(earlier + [typed("go", "p1")] + entries, None)
+        assert turn == plain, (turn, plain)
+
+
+def test_final_message_that_arrives_late_is_waited_for():
+    late = json.dumps({**said("caf\u00e9 is open"), "uuid": "a1"}, ensure_ascii=False).encode("utf-8") + b"\n"
+    cut = late.index(b"\xc3") + 1
+    for later in ((late,), (late[:cut], late[cut:]), (b"", b"", late)):
+        turn, clock = lagging_turn([typed("go", "p1"), said("working"), assistant([BASH]), RESULT],
+                                   "caf\u00e9 is open", *later)
+        assert turn["response"].count("caf\u00e9 is open") == 1 and turn["response"].endswith("open"), turn
+        assert clock.sleeps == len(later), (clock.sleeps, len(later))
+
+
+def test_final_message_that_never_arrives_is_added():
+    before = [typed("earlier", "p0"), said("Done.")]
+    for entries in ([], [said("working"), assistant([BASH]), RESULT],
+                    [said("Done.", "m1"), assistant([BASH]), RESULT],
+                    [said("Done.", "m1", "tool_use")],
+                    [said("Done.", "m1"), {"type": "assistant", "message": {"id": "m1", "content": [BASH]}}],
+                    [said("Done.", "m1"), {"type": "assistant", "message": {
+                        "id": "m2", "content": [{"type": "thinking", "thinking": "hm"}]}}],
+                    [said("Done."), queued("one more thing")]):
+        turn, clock = lagging_turn(before + [typed("go", "p1")] + entries, "Done.")
+        assert turn["prompt"].startswith("go") and turn["response"].endswith("Done."), (entries, turn)
+        assert turn["response"].count("Done.") == 1 + str(entries).count("Done."), (entries, turn)
+        assert 1.9 <= clock.now <= 2.2, clock.now
+
+
+def test_final_message_is_not_added_to_a_turn_the_hook_did_not_name():
+    for prompt_id in (None, "", "p9"):
+        turn, clock = lagging_turn([typed("one", "p1"), said("answer one")], "answer two", prompt_id=prompt_id)
+        assert (turn["prompt"], turn["response"]) == ("one", "answer one"), (prompt_id, turn)
+        assert clock.sleeps, prompt_id
+
+
+def test_added_message_lands_in_its_own_turn():
+    turn, _ = lagging_turn([typed("one", "p1"), said("working"), typed("two", "p2"), said("answer two")], "answer one")
+    assert (turn["prompt"], turn["response"]) == ("one", "working\n\nanswer one"), turn
+    turn, _ = lagging_turn([typed("one", "p1"), said("started"), typed(NOTIFICATION, "p2")], "finished", prompt_id="p2")
+    assert (turn["prompt"], turn["response"]) == ("one", "started\n\nfinished"), turn
+    turn, _ = lagging_turn([typed("one", "p1"), typed(NOTIFICATION, "p2"), said("half"), typed("two", "p3")],
+                           "finished", prompt_id="p2")
+    assert (turn["prompt"], turn["response"]) == ("one", "half\n\nfinished"), turn
+
+
+def test_api_error_the_transcript_does_not_hold_yet_is_stored():
+    error = "API Error: Rate limit reached"
+    hook = {"hook_event_name": "StopFailure", "error": "rate_limit", "error_details": "429 Too Many Requests"}
+    for typed_text, prompt in (("fix the bug", "fix the bug"), ("<command-name>/review</command-name>", "/review")):
+        turn, _ = lagging_turn([typed("earlier", "p0"), said("earlier answer"), typed(typed_text, "p1")], error, **hook)
+        assert (turn["prompt"], turn["response"], turn["model"]) == (prompt, error, "claude-code"), turn
+    turn, _ = lagging_turn([typed("go", "p1"), said("half")], error, **hook)
+    assert (turn["response"], turn["model"]) == ("half\n\n" + error, "claude-test"), turn
+
+
+def test_added_message_is_redacted_and_an_ignored_folder_is_never_read():
+    path = write_transcript([typed("go", "p1")])
+    hook = {"cwd": os.path.dirname(path), "transcript_path": path, "session_id": "s", "prompt_id": "p1",
+            "last_assistant_message": "used " + FAKE_SECRET}
+    ignore = path + ".ignore"
+    clock = LaggingFile(path)
+    with patch.object(cap, "IGNORE_FILE", ignore), patch.object(cap, "log"), patch.object(cap, "time", clock), \
+            patch.object(cap, "get_git_info", return_value=("project", "user")):
+        assert cap.capture("claude-code", hook)["response"] == "used [REDACTED:token]"
+        with open(ignore, "w", encoding="utf-8") as f:
+            f.write(hook["cwd"] + "\n")
+        with patch.object(cap, "read_transcript") as read:
+            assert cap.capture("claude-code", hook) is None
+            read.assert_not_called()
+    os.unlink(path)
+    os.unlink(ignore)
+
+
+def git(folder, *args):
+    subprocess.run(["git", "-C", folder, "-c", "user.name=Fake", "-c", "user.email=fake@example.com",
+                    "-c", "protocol.file.allow=always", *args], check=True, capture_output=True, timeout=30)
+
+
+def new_repo(*parts) -> str:
+    path = os.path.join(*parts)
+    os.makedirs(path)
+    git(path, "init", "-q")
+    git(path, "commit", "-q", "--allow-empty", "-m", "first")
+    return path
+
+
+def project_of(*parts) -> str:
+    return cap.get_git_info(os.path.join(*parts))[0]
+
+
+def test_worktree_is_recorded_under_its_main_project():
+    with tempfile.TemporaryDirectory() as root:
+        main = new_repo(root, "main-app")
+        linked = os.path.join(root, "quiet-fox")
+        nested = os.path.join(main, ".claude", "worktrees", "brave-owl")
+        for path in (linked, nested):
+            git(main, "worktree", "add", "-q", "--detach", path)
+            os.mkdir(os.path.join(path, "src"))
+            assert project_of(path) == project_of(path, "src") == "main-app", path
+        assert project_of(main) == "main-app"
+
+
+def test_worktree_of_a_bare_repo_is_recorded_under_the_project():
+    with tempfile.TemporaryDirectory() as root:
+        source = new_repo(root, "source")
+        for bare, expected in ((("shop.git",), "shop"), (("store", ".bare"), "store"),
+                               (("market", ".git"), "market"), (("plain",), "plain")):
+            bare = os.path.join(root, *bare)
+            git(root, "clone", "-q", "--bare", source, bare)
+            linked = os.path.join(root, "trees", expected, "feature")
+            git(bare, "worktree", "add", "-q", "--detach", linked)
+            assert project_of(linked) == expected, (bare, project_of(linked))
+
+
+def test_submodule_and_its_worktree_are_recorded_under_the_submodule():
+    with tempfile.TemporaryDirectory() as root:
+        library = new_repo(root, "library")
+        main = new_repo(root, "main-app")
+        git(main, "submodule", "add", "-q", library, "libs/parser")
+        linked = os.path.join(root, "quiet-fox")
+        git(os.path.join(main, "libs", "parser"), "worktree", "add", "-q", "--detach", linked)
+        assert project_of(main, "libs", "parser") == "parser"
+        assert project_of(main, "libs") == "main-app"
+        assert project_of(linked) == "parser"
+
+
+def test_other_folders_keep_their_project_name():
+    with tempfile.TemporaryDirectory() as root:
+        main = new_repo(root, "main-app")
+        os.makedirs(os.path.join(main, "src", "deep"))
+        assert project_of(main, "src", "deep") == "main-app"
+        os.mkdir(os.path.join(root, "notes"))
+        assert project_of(root, "notes") == "notes"
+        apart = os.path.join(root, "apart")
+        git(root, "init", "-q", "--separate-git-dir", os.path.join(root, "store.git"), apart)
+        assert project_of(apart) == "apart"
+        assert project_of(root, "missing") == "missing"
+
+
+def fake_git(stdout):
+    return patch.object(cap.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=stdout))
+
+
+def test_worktree_answers_of_older_git():
+    with tempfile.TemporaryDirectory() as root:
+        git_dir = os.path.join(root, "main-app", ".git")
+        os.makedirs(os.path.join(git_dir, "worktrees", "fox"))
+        os.makedirs(os.path.join(root, "main-app", "src"))
+        for cwd, top, answers, expected in (
+                ("fox", "fox", (os.path.join(git_dir, "worktrees", "fox"), "../main-app/.git"), "main-app"),
+                ("main-app", "main-app", (".git", ".git"), "main-app"),
+                ("main-app/src", "main-app", (git_dir, "../.git"), "main-app"),
+                ("main-app/src", "main-app", (git_dir, ".git"), "main-app"),
+                ("fox", "fox", (git_dir, "--git-common-dir"), "fox")):
+            os.makedirs(os.path.join(root, cwd), exist_ok=True)
+            with fake_git("\n".join((os.path.join(root, top), *answers)) + "\n"):
+                assert project_of(root, *cwd.split("/")) == expected, (cwd, answers)
+
+
+def test_worktree_with_windows_paths():
+    path = SimpleNamespace(**{name: getattr(ntpath, name) for name in dir(ntpath)})
+    path.isdir = lambda folder: True
+    for git_dir, common, expected in (
+            ("C:/Work/Main-App/.git/worktrees/fox", "C:/Work/Main-App/.git", "Main-App"),
+            ("C:/Work/shop.git/worktrees/fox", "C:/Work/shop.git", "shop"),
+            ("C:/Work/Fox/.git", "c:/work/fox/.git", "Fox"),
+            ("C:/Work/shop/.bare/worktrees/fox", "..\\shop\\.bare", "shop")):
+        with patch.object(cap, "os", SimpleNamespace(path=path, environ={})), \
+                fake_git("C:/Work/Fox\n" + git_dir + "\n" + common + "\n"):
+            assert project_of("C:\\Work\\Fox") == expected, (git_dir, common)
 
 
 def main() -> int:

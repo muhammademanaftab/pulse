@@ -25,13 +25,13 @@ from datetime import timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    BANNED_RE, DASH_RE, cfg_get, get_tz, h2_body, link_into_hubs, load_config, notes_repo_dir,
-    parse_note, read_note, render_label, resolve_week_end, strip_code_blocks, strip_code, utf8_stdio)
+    LINK_TARGET_RE, cfg_get, fold_name, get_tz, h2_body, is_one_of, link_into_hubs, load_config, loop_items,
+    note_projects, notes_repo_dir, pair_loops, parse_note, read_note, render_label, resolve_week_end, strip_code,
+    strip_code_blocks, style_problems, utf8_stdio, without_note_links)
 
 WEEKLY_SECTIONS = ["## What you worked on", "## What I skipped (and why)",
                    "## One number to remember", "## Sources"]
 COVERAGE_SECTIONS = ["## What you worked on", "## What I skipped (and why)"]
-LOOP_RE = re.compile(r"^- \[( |x|X)\] (.+?)\s*\([^()]*(?:\([^()]*\)[^()]*)*since [^()]*\)\s*$")
 
 
 def cmd_collect(args) -> int:
@@ -92,7 +92,8 @@ def cmd_buckets(args) -> int:
     buckets: dict[str, dict] = {}
     daily_summaries = []
     scanned = 0
-    loop_state: dict[str, str] = {}
+    loops: list[dict] = []
+    names: dict[str, str] = {}
     missing = [rel for rel in week.get("notes", [])
                if not os.path.isfile(os.path.join(repo, rel) if repo else rel)]
     if missing:
@@ -105,13 +106,13 @@ def cmd_buckets(args) -> int:
         note_date = os.path.splitext(os.path.basename(rel))[0]
         text = strip_code_blocks(read_note(full))
         summary, blocks = parse_note(text)
-        for ln in (h2_body(text, "## Open loops") or "").splitlines():
-            if (t := LOOP_RE.match(ln)):
-                loop_state[t.group(2)] = ln
+        today = loop_items(h2_body(text, "## Open loops") or "")
+        latest = pair_loops(loops, today)
+        loops = [new or old for old, new in zip(loops, latest)] + [i for i in today if i not in latest]
         if summary:
             daily_summaries.append({"date": note_date, "summary": summary})
         for blk in blocks:
-            label = blk["project"]
+            label = names.setdefault(fold_name(blk["project"]), blk["project"])
             bkt = buckets.setdefault(label, {
                 "days": [], "bold": blk["bold"],
                 "rendered": render_label(label, projects_dir), "entries": []})
@@ -125,7 +126,7 @@ def cmd_buckets(args) -> int:
         "notes_scanned": scanned,
         "daily_summaries": daily_summaries,
         "buckets": buckets,
-        "open_loops": list(loop_state.values()),
+        "open_loops": [item["line"] for item in loops],
     }
     print(json.dumps(out, ensure_ascii=False))
     return 0
@@ -133,6 +134,24 @@ def cmd_buckets(args) -> int:
 
 def cmd_week_links(args) -> int:
     return link_into_hubs(args, "weekly")
+
+
+def week_projects(sources: str) -> list[str]:
+    repo = notes_repo_dir(load_config())
+    notes = [os.path.join(repo, f"{target}.md") for target in LINK_TARGET_RE.findall(sources)]
+    return [name for note in notes if os.path.isfile(note) for name in note_projects(read_note(note))]
+
+
+def without_project_labels(body: str, names: list[str]) -> str:
+    section, lines = "", []
+    for line in body.splitlines():
+        if line.startswith("## "):
+            section = line.rstrip()
+        elif section in COVERAGE_SECTIONS:
+            label = re.match(r"- \*\*([^*]+)\*\*(?=:| \(\d+ days?\))", line)
+            line = "- " + line[label.end():] if label and is_one_of(label.group(1), names) else line
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def cmd_lint(args) -> int:
@@ -162,12 +181,8 @@ def cmd_lint(args) -> int:
             if "## Sources" in h2s and "Part of [[" not in footer:
                 problems.append("missing the `Part of [[<weekly hub>|<Month YYYY>]]` footer "
                                 "after a `---` rule")
-            for i, line in enumerate(body.splitlines(), 1):
-                text = strip_code(line)
-                if DASH_RE.search(text):
-                    problems.append(f"line {i}: em/en dash in body")
-                if (w := BANNED_RE.search(text)):
-                    problems.append(f"line {i}: AI-tell phrase {w.group(0)!r} (see humanizer.md)")
+            names = week_projects(sources)
+            problems += style_problems(without_project_labels(without_note_links(strip_code(body)), names), names)
         if problems:
             failed = True
             print(f"FAIL {note}", file=sys.stderr)
@@ -193,7 +208,8 @@ def cmd_coverage(args) -> int:
 
     def named(label: str) -> bool:
         return any(re.search(rf"(?<!\w){re.escape(label)}(?!\w)", h) for h in heads)
-    missing = [label for label in buckets if label not in ignore and not named(label)]
+    missing = [label for label, bucket in buckets.items() if label not in ignore
+               and not named(label) and not named(bucket.get("rendered", label).strip("[]*"))]
     if missing:
         print(f"FAIL coverage: {len(missing)} project(s) that appeared this week are "
               f"not named in {args.weekly_note}", file=sys.stderr)

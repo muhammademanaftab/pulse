@@ -6,9 +6,10 @@ Runs when a coding tool finishes a turn (for Claude Code, as a `Stop` hook, or a
 user's Convex deployment at `{CONVEX_URL}/ingest`.
 
 It has two parts. An adapter knows one tool: it reads that tool's hook input and
-returns the turn (prompt, response, model, session_id). The core knows no tool:
-it skips ignored folders, redacts, truncates, builds the event and sends it. An
-adapter never sends anything, so every turn goes through the same redaction.
+returns the turn (prompt, response, model, session_id, and optionally turn_id, an id
+that stays the same while the turn grows). The core knows no tool: it skips ignored
+folders, redacts, truncates, builds the event and sends it. An adapter never sends
+anything, so every turn goes through the same redaction.
 
 The hook command picks the adapter with `--source <name>`; without it the source
 is `claude-code`. To support another tool, write its two functions (the folder of
@@ -17,15 +18,25 @@ fake hook input for it to `HOOK_INPUTS` in tests/test_capture.py. The folder
 function must use the hook input only: it runs before the ignore list is checked,
 so it must not open the session.
 
+Claude Code writes its transcript late. If the turn's final message (or the text of the
+API error that ended it) is in the hook input but not in the transcript yet, the hook
+waits up to 2 seconds for it and then takes it from the hook input.
+
 Credentials live in `~/.pulse/.env` (written by skills/setup/install.py):
 
     CONVEX_URL=https://<deployment>.convex.site   # the .site URL, not .cloud
     CONVEX_TOKEN=<the deployment's INGEST_TOKEN>
+    CONVEX_UPDATES_TURNS=1   # only if the backend updates a row when a turn grows
 
-Each event is saved to `~/.pulse/outbox/<event_id>.json` just before it is sent and
-deleted once the server has answered that it stored it, so a turn is not lost when
-the network or the server is down. The file is exactly what would be sent: already
-redacted and truncated. The folder is 0700 and its files 0600. After a successful
+A turn can end more than once, each time with a longer response. With the last line
+all its events carry one event_id, so the backend keeps one row with the longest.
+Without it, or if the response is truncated or the turn has no turn_id, each longer
+version gets its own event_id and row.
+
+Each event is saved to `~/.pulse/outbox/<event_id>.<content hash>.json` just before it
+is sent and deleted once the server has answered that it stored it, so a turn is not
+lost when the network or the server is down. Two versions of a turn never share a
+file. The file is exactly what would be sent: already redacted and truncated. The folder is 0700 and its files 0600. After a successful
 send the hook retries up to 5 waiting files; one that fails again moves to the back.
 It deletes a file unsent if the server answers 400 or 413, if its folder is now in
 the ignore list, if it is not a valid event, if it is a partly written file over an
@@ -61,6 +72,7 @@ MAX_BACKLOG_SENDS = 5
 BACKLOG_SECONDS = 5
 MAX_PARTIAL_FILE_SECONDS = 3600
 POST_TIMEOUT_SECONDS = 5
+TRANSCRIPT_WAIT_SECONDS = 2
 NEVER_ACCEPTED_STATUSES = {400, 413}
 MAX_FIELD_CHARS = 100_000
 DEFAULT_SOURCE = "claude-code"
@@ -202,16 +214,17 @@ def redact(text: str) -> str:
 
 def truncate(text: str) -> str:
     if len(text) > MAX_FIELD_CHARS:
-        return text[:MAX_FIELD_CHARS] + "\n[TRUNCATED]"
+        half = MAX_FIELD_CHARS // 2
+        return text[:half] + "\n[TRUNCATED]\n" + text[-half:]
     return text
 
 
-def make_event_id(session_id: str, prompt: str, response: str) -> str:
+def make_event_id(*parts: str) -> str:
     """Stable id for a turn so a double-fired Stop hook does not duplicate rows.
     Built only from transcript content (never the clock), so two firings for the
-    same turn produce the same id and the backend dedups the second."""
-    return hashlib.sha256(
-        f"{session_id}:{prompt}:{response}".encode("utf-8")).hexdigest()[:32]
+    same turn produce the same id. The parts are the session id and the turn_id, or
+    the session id, prompt and response: then a turn that grew gets a second id."""
+    return hashlib.sha256(":".join(map(str, parts)).encode("utf-8")).hexdigest()[:32]
 
 
 def log(msg: str) -> None:
@@ -272,12 +285,13 @@ def is_ignored_folder(cwd: str) -> bool:
         return True
 
 
-def load_env() -> tuple[str | None, str | None]:
-    """Read CONVEX_URL and CONVEX_TOKEN from ~/.pulse/.env. Returns (None, None)
-    if the file or either key is absent (capture not configured yet)."""
+def load_env() -> tuple[str | None, str | None, bool]:
+    """Read CONVEX_URL, CONVEX_TOKEN and CONVEX_UPDATES_TURNS from ~/.pulse/.env. The
+    first two are None if the file or the key is absent (capture not configured yet)."""
     if not os.path.isfile(ENV_FILE):
-        return None, None
+        return None, None, False
     url = token = None
+    updates_turns = False
     try:
         with open(ENV_FILE, encoding="utf-8") as f:
             for line in f:
@@ -290,12 +304,22 @@ def load_env() -> tuple[str | None, str | None]:
                     url = v
                 elif k == "CONVEX_TOKEN":
                     token = v
+                elif k == "CONVEX_UPDATES_TURNS":
+                    updates_turns = v == "1"
     except Exception as e:
         log(f"env read error: {e}")
     if url and not url.startswith("https://"):
         log(f"refusing non-https CONVEX_URL: {url}")
-        return None, None
-    return url, token
+        return None, None, False
+    return url, token, updates_turns
+
+
+def main_project_name(common_dir: str) -> str:
+    """The project a linked git worktree belongs to, from the git folder they share."""
+    parent, name = os.path.split(common_dir)
+    if name in (".git", ".bare"):
+        return os.path.basename(parent)
+    return name[:-len(".git")] if name.endswith(".git") else name
 
 
 def get_git_info(cwd: str) -> tuple[str, str]:
@@ -303,11 +327,15 @@ def get_git_info(cwd: str) -> tuple[str, str]:
     username = os.environ.get("USER") or os.environ.get("USERNAME", "unknown")
     try:
         r = subprocess.run(
-            ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+            ["git", "-C", cwd, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2,
         )
         if r.returncode == 0 and r.stdout.strip():
-            repo_name = os.path.basename(r.stdout.strip())
+            toplevel, git_dir, common_dir = r.stdout.strip().rsplit("\n", 2)
+            repo_name = os.path.basename(toplevel)
+            git_dir, common_dir = (os.path.realpath(os.path.join(cwd, path)) for path in (git_dir, common_dir))
+            if os.path.isdir(common_dir) and os.path.normcase(git_dir) != os.path.normcase(common_dir):
+                repo_name = main_project_name(common_dir) or repo_name
     except Exception:
         pass
     try:
@@ -427,9 +455,9 @@ def render_assistant(parsed: list[dict], start: int) -> tuple[str, str | None]:
     return "\n".join(parts).strip(), model or "claude-code"
 
 
-def extract_from_transcript(path: str, prompt_id: str | None = None) -> tuple[str | None, str | None, str | None]:
+def read_transcript(path: str) -> list[dict]:
     parsed = []
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -440,24 +468,79 @@ def extract_from_transcript(path: str, prompt_id: str | None = None) -> tuple[st
                 continue
             if isinstance(entry, dict):
                 parsed.append(entry)
+    return parsed
 
+
+def extract_turn(parsed: list[dict], prompt_id: str | None = None
+                 ) -> tuple[str | None, str | None, str | None, str | None]:
     prompts = [(i, text) for i, entry in enumerate(parsed)
                if (entry.get("type") == "user" or "permissionMode" in entry)
                and (text := extract_user_text(entry))]
     if not prompts:
-        return None, None, None
+        return None, None, None, None
     matching = [n for n, (i, _) in enumerate(prompts)
                 if prompt_id and parsed[i].get("promptId") == prompt_id]
-    current = matching[-1] if matching else len(prompts) - 1
+    named = next((i for i, entry in enumerate(parsed) if prompt_id and entry.get("promptId") == prompt_id), len(parsed))
+    current = matching[-1] if matching else max(sum(i < named for i, _ in prompts) - 1, 0)
     start, typed = prompts[current]
     if current + 1 < len(prompts):
         parsed = parsed[:prompts[current + 1][0]]
 
     response, model = render_assistant(parsed, start)
     if not response and (model is None or typed.startswith("/")):
-        return None, None, None
+        return None, None, None, None
     queued = [text for entry in parsed[start + 1:] if (text := extract_queued_text(entry))]
-    return "\n\n".join([typed, *queued]), response, model
+    return "\n\n".join([typed, *queued]), response, model, parsed[start].get("uuid")
+
+
+def prompt_span(parsed: list[dict], prompt_id: str | None) -> tuple[int, int] | None:
+    """Where the entries of one prompt start and end; None if the file has none."""
+    ids = [(i, entry["promptId"]) for i, entry in enumerate(parsed) if entry.get("promptId")]
+    own = [i for i, value in ids if value == prompt_id]
+    if not own:
+        return None
+    return own[0], next((i for i, _ in ids if i > own[-1]), len(parsed))
+
+
+def ends_with_message(entries: list[dict], message: str) -> bool:
+    """Whether the last assistant message is `message`, whitespace aside. Claude Code
+    writes each block as its own entry. Text the turn went on after does not count."""
+    texts: list[str] = []
+    message_id = None
+    for entry in entries:
+        queued = entry.get("attachment")
+        if entry.get("type") == "user" or isinstance(queued, dict) and queued.get("type") == "queued_command":
+            texts = []
+        elif entry.get("type") == "assistant":
+            msg = message_of(entry)
+            blocks = [b for b in msg.get("content") or [] if isinstance(b, dict)]
+            if msg.get("id") != message_id:
+                texts, message_id = [], msg.get("id")
+            texts += [content_text([block]) for block in blocks]
+            if msg.get("stop_reason") == "tool_use" or any(b.get("type") == "tool_use" for b in blocks):
+                texts = []
+    wanted = "".join(message.split())
+    return any("".join("".join(texts[i:]).split()) == wanted for i in range(len(texts)))
+
+
+def read_finished_turn(path: str, prompt_id: str | None, last_message: str | None) -> list[dict]:
+    """The transcript once it holds the turn's final message. Claude Code writes the
+    file late, so wait for the message, and add it if it does not come in time."""
+    deadline = time.monotonic() + TRANSCRIPT_WAIT_SECONDS
+    while True:
+        parsed = read_transcript(path)
+        if not isinstance(last_message, str) or not last_message.strip():
+            return parsed
+        span = prompt_span(parsed, prompt_id)
+        if ends_with_message(parsed[slice(*span)] if span else parsed, last_message):
+            return parsed
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    if span:
+        parsed.insert(span[1], {"type": "assistant", "message": {
+            "model": SYNTHETIC_MODEL, "content": [{"type": "text", "text": last_message}]}})
+    return parsed
 
 
 def post_event(url: str, token: str, payload: dict) -> None:
@@ -501,8 +584,9 @@ def outbox_files() -> list[tuple[int, str, int]]:
 
 
 def save_to_outbox(payload: dict) -> str:
-    path = os.path.join(OUTBOX_DIR, f"{payload['event_id']}.json")
-    partial = os.path.join(OUTBOX_DIR, f"{payload['event_id']}.{os.getpid()}.tmp")
+    content = make_event_id(payload["message"], payload["response"])
+    name = os.path.join(OUTBOX_DIR, f"{payload['event_id']}.{content}")
+    path, partial = f"{name}.json", f"{name}.{os.getpid()}.tmp"
     try:
         os.makedirs(OUTBOX_DIR, mode=0o700, exist_ok=True)
         fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -594,13 +678,14 @@ def claude_code_turn(hook_input: dict) -> dict | None:
     if not transcript_path or not os.path.isfile(transcript_path):
         log(f"transcript not found: {transcript_path}")
         return None
-    prompt, response, model = extract_from_transcript(
-        transcript_path, hook_input.get("prompt_id"))
+    prompt_id = hook_input.get("prompt_id")
+    prompt, response, model, uuid = extract_turn(
+        read_finished_turn(transcript_path, prompt_id, hook_input.get("last_assistant_message")), prompt_id)
     if not prompt:
         log("no real user prompt found, skipping")
         return None
     return {"prompt": prompt, "response": response or "", "model": model,
-            "session_id": hook_input.get("session_id", "")}
+            "session_id": hook_input.get("session_id", ""), "turn_id": uuid}
 
 
 ADAPTERS = {
@@ -608,16 +693,23 @@ ADAPTERS = {
 }
 
 
-def build_event(source: str, cwd: str, turn: dict) -> dict:
+def build_event(source: str, cwd: str, turn: dict, updates_turns: bool = False) -> dict:
+    """The event for a turn. It keeps one id while the turn grows only if the backend
+    would store the longer version: a truncated response no longer gets longer."""
     project, username = get_git_info(cwd)
     prompt, response = (turn[field].encode("utf-8", "replace").decode("utf-8")
                         for field in ("prompt", "response"))
+    redacted, turn_id = redact(response), turn.get("turn_id")
+    if updates_turns and turn_id and isinstance(turn_id, str) and len(redacted) <= MAX_FIELD_CHARS:
+        event_id = make_event_id(turn["session_id"], turn_id)
+    else:
+        event_id = make_event_id(turn["session_id"], prompt, response)
     return {
         "username": username,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "event_id": make_event_id(turn["session_id"], prompt, response),
+        "event_id": event_id,
         "message": truncate(redact(prompt)),
-        "response": truncate(redact(response)),
+        "response": truncate(redacted),
         "project": project,
         "project_path": cwd,
         "session_id": turn["session_id"],
@@ -626,7 +718,7 @@ def build_event(source: str, cwd: str, turn: dict) -> dict:
     }
 
 
-def capture(source: str, hook_input: dict) -> dict | None:
+def capture(source: str, hook_input: dict, updates_turns: bool = False) -> dict | None:
     """The event for one hook input, or None when there is nothing to send. The
     ignore list is checked before the adapter reads anything from the session."""
     folder_of, turn_of = ADAPTERS[source]
@@ -634,7 +726,7 @@ def capture(source: str, hook_input: dict) -> dict | None:
     if is_ignored_folder(cwd):
         return None
     turn = turn_of(hook_input)
-    return build_event(source, cwd, turn) if turn else None
+    return build_event(source, cwd, turn, updates_turns) if turn else None
 
 
 def source_arg(argv: list[str]) -> str:
@@ -647,7 +739,7 @@ def source_arg(argv: list[str]) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    url, token = load_env()
+    url, token, updates_turns = load_env()
     if not url or not token:
         if os.path.isfile(ENV_FILE):
             log(f"no usable CONVEX_URL/CONVEX_TOKEN in {ENV_FILE}, skipping "
@@ -668,7 +760,7 @@ def main(argv: list[str] | None = None) -> None:
         log(f"unknown source {source!r}, skipping (known: {', '.join(sorted(ADAPTERS))})")
         return
 
-    payload = capture(source, hook_input)
+    payload = capture(source, hook_input, updates_turns)
     if payload is None:
         return
 

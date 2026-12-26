@@ -30,7 +30,7 @@ happened. Verify every bullet against the response text and its tool calls.
   the prompts for the ask. Missing a verified win is a real failure, not safe
   underselling.
 
-## 2. Specificity (non-negotiable)
+## 2. Specificity (required)
 
 The reader six months from now must be able to find the artifact from the bullet
 alone.
@@ -38,7 +38,8 @@ alone.
 - **Name files by path or filename.** Not "the script", say `src/webhook.ts`.
 - **Name identifiers verbatim.** Branches, refs, IDs, config keys, exact values.
 - **Use exact counts.** Banned: "multiple", "several", "various", "some", "many",
-  "a few". Replace with the number ("deleted 1 stale branch", "rejected 5 drafts").
+  "a few". Replace with the number the rows give ("deleted 1 stale branch", "rejected 5
+  drafts"), or name the things.
 - **Name assets by their title** (a doc, a post, a feature), never "the doc".
 - **Include exact tool names, flags, and parameters** when they were iterated on.
   Implementation specifics answer "how did I do this last time?".
@@ -51,9 +52,3 @@ gitignored, a ticket filed or re-titled, "updated README to reflect new path".
 These show how work landed, not what was built. A plumbing bullet is OK only when
 the plumbing IS the substance (a real engineering decision, like swapping one
 integration for another), not the mechanics of shipping it.
-
-## 4. Voice
-
-Plain English, no em dashes (the humanizer pass enforces tone). Short, concrete,
-named. The weekly synthesizer reads these notes later, so the cleaner the signal
-here, the better everything built on top.

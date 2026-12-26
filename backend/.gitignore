@@ -5,5 +5,6 @@
 # npm
 node_modules/
 
-# Convex generates these types on every `convex dev` / `convex deploy`.
+# Convex generates these on `convex dev` / `convex deploy` / `npm test`.
 convex/_generated/
+convex/tsconfig.json

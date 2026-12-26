@@ -11,13 +11,19 @@ a `StopFailure` hook for turns that end in an API error. For each turn it stores
 your Convex deployment:
 
 - your prompt text, including messages you send while Claude is working, and the
-  assistant response (including thinking blocks and the text of an API error)
+  assistant response (including thinking blocks and the text of an API error), read
+  from the session's transcript, or from the hook's own input for a final message the
+  transcript does not hold yet
 - tool calls and their inputs, with `content`, `old_string`, `new_string` and
   `new_source` dropped at any depth, so the bodies of file writes and edits are not
   sent. Shell commands are sent as written, so a command that writes a file inline
   (a heredoc) includes that text
-- project name, working directory path, git user name, session id, timestamp, model,
-  and the tool the turn came from (`claude-code`)
+- project name (for a git worktree, the main project's name), working directory path,
+  git user name, session id, timestamp, model, and the tool the turn came from
+  (`claude-code`)
+
+A turn that goes on after it ended is captured again. Your deployment then keeps the
+longer version or, with an older backend, both.
 
 ## How it is protected
 
@@ -56,9 +62,9 @@ your Convex deployment:
   and is written `0600` (owner read/write only). Captured data under `~/.pulse/`
   and any `.env` or `*.jsonl` are gitignored and must never be committed.
 - **Unsent turns on disk.** Each turn is saved to `~/.pulse/outbox/` just before it is
-  sent and deleted once your deployment has answered that it stored it. If the send
-  fails, the file stays and a later turn retries it. The file holds exactly what would
-  be sent: the fields listed above, with the prompt and response already redacted and
+  sent (a longer version of the same turn as its own file) and deleted once your
+  deployment has answered that it stored it. If the send fails, the file stays and a
+  later turn retries it. The file holds exactly what would be sent: the fields listed above, with the prompt and response already redacted and
   truncated. It is not encrypted. The folder is `0700` and its files `0600` (owner only;
   Windows uses the permissions of your user folder instead). The outbox is capped at
   50 MB: past that, the files that have waited longest since they were saved or last
@@ -68,7 +74,8 @@ your Convex deployment:
   are deleted, and so are partly written files after an hour, the next time a turn is
   captured. Uninstalling Pulse leaves the outbox in `~/.pulse/`; delete the folder
   yourself if you do not want to keep it.
-- **Size limits.** Fields are truncated before send and the backend rejects
+- **Size limits.** A prompt or response over 100,000 characters is cut after redaction:
+  its start and its end are kept, with `[TRUNCATED]` between them. The backend rejects
   oversized bodies, so a single huge turn cannot wedge ingestion.
 
 ## Exclude private folders
@@ -96,6 +103,47 @@ the next hook invocation. After upgrading Pulse, re-run capture setup to update
 the installed hook. Previously captured events and notes are not deleted. An unsent
 turn in `~/.pulse/outbox/` from a folder you have since added is deleted, not sent,
 when the hook next works through the outbox; until then the file stays on disk.
+
+## Delete captured turns
+
+Run these commands from `backend/` in the clone you set Pulse up from. If you set up
+Pulse before v0.4.0, update the clone and push the backend functions to your
+deployment again first. Until you do, `deleteRows` does not exist and `RETENTION_DAYS`
+has no effect:
+
+```
+git pull
+npm install
+npx convex dev --once
+```
+
+To delete single turns, copy each row's `_id` from the `prompts` table in the Convex
+dashboard (`npx convex dashboard` opens it):
+
+```
+npx convex run prompts:deleteRows '{"ids":["<id>"]}'
+```
+
+It prints how many rows were deleted and how many were missing. A turn that was
+captured more than once can have several rows, so search the table for its text and
+delete every match. If a row is missing, a longer capture may have replaced it under a
+new id, so look it up again.
+
+To delete old turns automatically, set a limit in days:
+
+```
+npx convex env set RETENTION_DAYS 90
+```
+
+Once a day this deletes turns older than the limit that are already marked processed.
+Turns the digest has not processed are kept. The value must be a whole number of 30 or
+more; with anything else, nothing is deleted. Retention is off by default, and
+`npx convex env remove RETENTION_DAYS` turns it off again.
+
+Both delete rows from your Convex deployment only. Your notes and the git history of
+your notes repo keep their own copy of whatever was written from those turns, so
+remove it there too if it is sensitive. Do not run the digest again for a day whose
+turns were deleted: it rebuilds the note from the turns that are left.
 
 ## Unattended runs
 

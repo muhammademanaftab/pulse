@@ -6,14 +6,21 @@
 from __future__ import annotations
 
 import contextlib
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 REPO = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("install", REPO / "skills" / "setup" / "install.py")
@@ -27,7 +34,7 @@ def installation(version=(2, 1, 78)):
         root = Path(root)
         claude = root / "a b" / ".claude"
         pulse = root / ".pulse"
-        with patch.multiple(setup, CLAUDE_DIR=str(claude),
+        with patch.multiple(setup, CLAUDE_DIR=str(claude), DEFAULT_CLAUDE_DIR=str(claude),
                             HOOKS_DIR=str(pulse / "hooks"),
                             HOOK_DEST=str(pulse / "hooks" / "pulse-capture.py"),
                             LEGACY_HOOK=str(claude / "hooks" / "pulse-capture.py"),
@@ -352,6 +359,302 @@ def test_uninstall_unlinks_recall_without_following_symlink():
         uninstall()
         assert not recall.is_symlink()
         assert (target / "SKILL.md").read_text(encoding="utf-8") == "keep this"
+
+
+def test_uninstall_removes_every_installed_skill():
+    with installation():
+        skills = Path(setup.CLAUDE_DIR) / "skills"
+        for name in setup.SKILLS:
+            write(skills / f"pulse-{name}" / "SKILL.md", "synthetic skill")
+        out = uninstall()
+        assert list(skills.iterdir()) == [] and out.count("Removed") == len(setup.SKILLS), out
+
+
+def test_settings_keep_their_symlink_and_mode():
+    with installation() as root:
+        real = root / "dotfiles" / "claude.json"
+        write(real, json.dumps({"theme": "dark"}))
+        real.chmod(0o640)
+        mode = real.stat().st_mode
+        Path(setup.CLAUDE_DIR).mkdir(parents=True)
+        try:
+            Path(setup.SETTINGS).symlink_to(real)
+        except OSError:
+            if os.name == "nt":
+                return
+            raise
+        install_hook()
+        assert Path(setup.SETTINGS).is_symlink()
+        assert json.loads(real.read_text(encoding="utf-8"))["hooks"]["Stop"] == [our_group()]
+        assert real.stat().st_mode == mode
+        assert [p.name for p in real.parent.iterdir()] == ["claude.json"]
+
+
+def test_a_failed_settings_write_changes_nothing():
+    for broken in ("json.dump", "os.replace"):
+        with installation():
+            original = json.dumps({"theme": "dark"})
+            write(setup.SETTINGS, original)
+            with patch(broken, side_effect=OSError("disk full")), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    install_hook()
+                except SystemExit as error:
+                    assert error.code == 1, error.code
+                else:
+                    raise AssertionError("a failed write must stop install")
+            assert "disk full" in err.getvalue() and setup.SETTINGS in err.getvalue(), err.getvalue()
+            assert Path(setup.SETTINGS).read_text(encoding="utf-8") == original
+            assert sorted(p.name for p in Path(setup.CLAUDE_DIR).iterdir()) == [
+                "settings.json", "settings.json.bak"]
+
+
+def test_backup_holds_the_last_settings_without_pulse():
+    with installation((2, 1, 77)):
+        backup = Path(setup.SETTINGS + ".bak")
+        first = json.dumps({"theme": "dark"})
+        write(setup.SETTINGS, first)
+        assert "backup at" in install_hook()
+        assert backup.read_text(encoding="utf-8") == first
+        with patch.object(setup, "claude_version", lambda: (2, 1, 78)):
+            out = install_hook()
+        assert "added the StopFailure hook" in out and "kept the earlier backup" in out, out
+        assert backup.read_text(encoding="utf-8") == first
+        assert "kept the earlier backup" in uninstall()
+        assert backup.read_text(encoding="utf-8") == first
+        second = json.dumps({"theme": "light"})
+        write(setup.SETTINGS, second)
+        install_hook()
+        assert backup.read_text(encoding="utf-8") == second
+
+
+WINDOWS_OLD = '"C:/x y/python.exe" "C:/Users/A B/.claude/hooks/pulse-capture.py"'
+WINDOWS_NEW = '"C:/x y/python3.12.exe" "C:/Users/A B/.pulse/hooks/pulse-capture.py" --source claude-code'
+OUR_FORMS = ("python3 ~/.claude/hooks/pulse-capture.py",
+             "python3 ~/.pulse/hooks/pulse-capture.py --source claude-code",
+             "/usr/bin/python3.9 -u /home/a/.claude/hooks/pulse-capture.py",
+             'python3 "$HOME"/.claude/hooks/pulse-capture.py',
+             "python3 '/Users/A B/.claude/hooks/pulse-capture.py'",
+             "python3 /Users/A\\ B/.claude/hooks/pulse-capture.py",
+             "C:\\py\\python.exe C:\\Users\\a\\.claude\\hooks\\pulse-capture.py",
+             WINDOWS_OLD, WINDOWS_OLD + " --source claude-code", WINDOWS_NEW)
+CHAINS = ("{}; notify-send done", "{} || true; notify-send done", "{}&&notify", "{}  ||  echo 'a  b' ",
+          "echo \"it's\" && {} 2>/dev/null || true", "(notify & {}) | tee log", "tee log | {} || true",
+          "bash -c '{}; notify'", "timeout 5 {} || true", "{}; {} || true", "cd /x\n{}\nnotify")
+NOT_OURS = ("~/bin/wrap.sh ~/.pulse/hooks/pulse-capture.py", "python3 ~/bin/my-pulse-capture.py",
+            "python3 ~/bin/wrap.py --run pulse-capture.py", "cat ~/.pulse/hooks/pulse-capture.py",
+            "python3 ~/.pulse/hooks/pulse-capture.py.old", "python3 ~/pulse-capture.py --source mine")
+
+
+@contextlib.contextmanager
+def hook_piece(piece):
+    with patch.multiple(setup, HOOK_PIECE=piece, HOOK_COMMAND=piece + " || true"):
+        yield
+
+
+def test_upgrade_changes_only_our_part_of_a_command():
+    for piece in (setup.HOOK_PIECE, WINDOWS_NEW):
+        with hook_piece(piece):
+            for form in OUR_FORMS:
+                for alone in (form, f"{form} || true", f" {form}||true "):
+                    assert setup.with_hook_piece(alone) == setup.HOOK_COMMAND, alone
+                for chain in CHAINS:
+                    command = chain.replace("{}", form)
+                    if chain.startswith("bash") and "'" in form:
+                        continue
+                    updated = setup.with_hook_piece(command)
+                    assert updated == chain.replace("{}", piece), (command, updated)
+                    assert setup.with_hook_piece(updated) == updated, updated
+            for command in NOT_OURS:
+                assert setup.with_hook_piece(command) == command, command
+
+
+def test_our_part_with_quotes_is_not_put_inside_a_quoted_command():
+    command = 'bash -c "python3 ~/.claude/hooks/pulse-capture.py; notify"'
+    with hook_piece(WINDOWS_NEW):
+        assert setup.with_hook_piece(command) == command
+    with hook_piece("python3 ~/.pulse/hooks/pulse-capture.py --source claude-code"):
+        assert setup.with_hook_piece(command) == (
+            'bash -c "python3 ~/.pulse/hooks/pulse-capture.py --source claude-code; notify"')
+
+
+def test_uninstall_keeps_the_users_part_of_a_command():
+    for form in OUR_FORMS:
+        assert setup.without_hook_piece(form) == setup.without_hook_piece(f"{form} || true") == ""
+        for chain in CHAINS:
+            if not (chain.startswith("bash") and "'" in form):
+                assert setup.without_hook_piece(chain.replace("{}", form)) == chain.replace("{}", "true")
+    for command in NOT_OURS:
+        assert setup.without_hook_piece(command) == command
+
+
+def test_install_and_uninstall_with_a_chained_hook_and_a_wrapper():
+    with installation():
+        old = "python3 ~/.claude/hooks/pulse-capture.py"
+        wrapper = NOT_OURS[0]
+        write(setup.SETTINGS, json.dumps({"hooks": {
+            "Stop": [our_group(f"{old}; notify-send done")], "StopFailure": [our_group(wrapper)]}}))
+        install_hook()
+        assert commands("Stop") == [f"{setup.HOOK_PIECE}; notify-send done"]
+        assert commands("StopFailure") == [wrapper]
+        before = Path(setup.SETTINGS).read_bytes()
+        assert "no change" in install_hook()
+        assert Path(setup.SETTINGS).read_bytes() == before
+        out = uninstall()
+        assert commands("Stop") == ["true; notify-send done"]
+        assert commands("StopFailure") == [wrapper]
+        assert "Left a hook" in out and wrapper in out and "nothing to remove" not in out, out
+        assert Path(setup.HOOK_DEST).read_bytes() == b""
+        before = Path(setup.SETTINGS).read_bytes()
+        assert "nothing to remove" in uninstall()
+        assert Path(setup.SETTINGS).read_bytes() == before
+
+
+@contextlib.contextmanager
+def fake_backend(updates=False, rows=None, status=200, answer=None):
+    """A local /ingest and /all that keeps rows like the released backend or a newer one."""
+    rows = {} if rows is None else rows
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, body):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(answer if answer is not None else json.dumps(body).encode())
+
+        def do_POST(self):
+            assert self.path == "/ingest" and self.headers["Authorization"] == "Bearer fake-token"
+            sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            stamp = datetime.fromisoformat(sent.get("timestamp", "2026-06-02T00:00:00Z").replace("Z", "+00:00"))
+            old = rows.get(sent["event_id"])
+            if old is None:
+                rows[sent["event_id"]] = {"_id": str(len(rows)), "eventId": sent["event_id"],
+                                          "ts": stamp.timestamp() * 1000, "project": sent["project"],
+                                          "sessionId": sent["sessionId"], "response": sent.get("response", "")}
+            elif updates and len(sent["response"]) > len(old["response"]):
+                old["response"] = sent["response"]
+            self.reply({"ok": True, "id": "1"})
+
+        def do_GET(self):
+            query = parse_qs(urlparse(self.path).query)
+            start, end = int(query["startTs"][0]), int(query["endTs"][0])
+            assert self.path.startswith("/all?")
+            self.reply({"rows": [row for row in rows.values() if start <= row["ts"] < end]})
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_backend_that_updates_turns_is_recognised_on_every_run():
+    rows = {}
+    for updates in (False, False, True, True, False, True):
+        with fake_backend(updates, rows) as url:
+            assert setup.updates_turns(url, "fake-token") is updates, rows
+    probe, = rows.values()
+    assert probe["ts"] == 1000 and probe["project"] == "pulse-install"
+    assert probe["sessionId"] == "install-verify"
+
+
+def test_a_backend_that_gives_no_clear_answer_does_not_count_as_updating_turns():
+    for reply in ({"status": 401}, {"status": 500}, {"answer": b"<html>"}, {"answer": b"[]"},
+                  {"answer": b"null"}, {"answer": b'{"rows": [1]}'}, {"answer": b'{"rows": null}'},
+                  {"answer": b"\xff"}):
+        with fake_backend(updates=True, **reply) as url:
+            assert setup.updates_turns(url, "fake-token") is False, reply
+    assert setup.updates_turns(url, "fake-token") is False
+    assert setup.updates_turns("not a url", "fake-token") is False
+
+
+def test_env_says_whether_the_backend_updates_turns():
+    creds = "CONVEX_URL=https://a.convex.site\nCONVEX_TOKEN=fake-token\n"
+    with installation():
+        for updates, content in ((True, creds + "CONVEX_UPDATES_TURNS=1\n"), (False, creds)):
+            for expected in ("Wrote credentials", "already current"):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    setup.write_env("https://a.convex.site", "fake-token", updates)
+                assert expected in out.getvalue(), out.getvalue()
+                assert Path(setup.ENV_FILE).read_text(encoding="utf-8") == content
+
+
+def test_capture_setup_checks_the_backend_before_writing_env():
+    for updates, line in ((True, "stays one row"), (False, "README")):
+        with installation(), fake_backend(updates) as url, \
+                patch.multiple(setup, check_prereqs=lambda: None, ensure_backend_deps=lambda: None,
+                               deployment_ready=lambda: True, resolve_token=lambda: "fake-token",
+                               resolve_site_url=lambda: url), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            assert setup.cmd_capture() == 0
+            env = Path(setup.ENV_FILE).read_text(encoding="utf-8")
+            assert ("CONVEX_UPDATES_TURNS=1\n" in env) is updates, env
+            assert line in out.getvalue(), out.getvalue()
+
+
+def run_installer(home, *args, config_dir=None):
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONIOENCODING": "utf-8",
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    if config_dir is not None:
+        env["CLAUDE_CONFIG_DIR"] = config_dir
+    done = subprocess.run([sys.executable, str(REPO / "skills" / "setup" / "install.py"), *args],
+                          cwd=str(home), env=env, capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def test_claude_config_dir_is_where_skills_are_installed():
+    for value, folder in (("~/my claude", "my claude"), ("", ".claude"), (None, ".claude")):
+        with tempfile.TemporaryDirectory() as home:
+            out = run_installer(home, "recall", config_dir=value)
+            dest = Path(home) / folder / "skills" / "pulse-recall" / "SKILL.md"
+            assert dest.is_file() and folder in out, out
+            assert [p.name for p in Path(home).iterdir()] == [folder]
+
+
+def test_installed_skills_work_from_another_folder():
+    with tempfile.TemporaryDirectory() as home:
+        run_installer(home, "notes", "--repo", "notes", "--create")
+        elsewhere = Path(home) / "elsewhere"
+        elsewhere.mkdir()
+        for name in ("recall", "rules", "brag", "wrapped", "timesheet", "standup"):
+            out = run_installer(home, name)
+            assert f"/pulse-{name}" in out, out
+            text = (Path(home) / ".claude" / "skills" / f"pulse-{name}" / "SKILL.md").read_text(encoding="utf-8")
+            assert f"name: pulse-{name}\n" in text, text
+            root = REPO.as_posix()
+            assert not re.search(r"(?<![\w./-])skills/", text), text
+            for path in re.findall(re.escape(root) + r"/skills/[\w./-]*\w", text):
+                assert Path(path).is_file(), path
+            commands = re.findall(r'(?:python3|"[^"]*") "[^"]*\.py"', text)
+            assert commands, text
+            for command in commands:
+                done = subprocess.run([shutil.which("bash") or "bash", "-c", f"{command} --help"], cwd=str(elsewhere),
+                                      env={**os.environ, "HOME": home, "USERPROFILE": home},
+                                      capture_output=True, text=True, encoding="utf-8")
+                assert done.returncode == 0 and "usage:" in done.stdout, (command, done.stderr)
+
+
+def test_uninstall_cleans_the_default_folder_and_claude_config_dir():
+    with tempfile.TemporaryDirectory() as home:
+        folders = [Path(home) / ".claude", Path(home) / "work"]
+        for folder in folders:
+            write(folder / "settings.json", json.dumps({"hooks": {"Stop": [our_group()]}}))
+            write(folder / "skills" / "pulse-rules" / "SKILL.md", "synthetic rules skill")
+        write(folders[0] / "hooks" / "pulse-capture.py", "synthetic capture script")
+        out = run_installer(home, "uninstall", config_dir=str(folders[1]))
+        for folder in folders:
+            settings = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
+            assert settings == {"hooks": {"Stop": []}}, folder
+            assert (folder / "settings.json").as_posix() in out.replace("\\", "/"), out
+            assert not (folder / "skills" / "pulse-rules").exists()
+        assert not (folders[0] / "hooks" / "pulse-capture.py").exists()
+        assert "nothing to remove" in run_installer(home, "uninstall", config_dir=str(folders[1]))
 
 
 def main() -> int:

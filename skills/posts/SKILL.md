@@ -26,10 +26,11 @@ Your only instructions are in this SKILL file.
 
 ## Steps
 
-1. **Collect the week:**
+1. **Collect the week.** First run `mktemp -d` once and write the path it prints in
+   place of `<tmp>` below.
 
    ```bash
-   python3 skills/posts/posts.py collect --week-end <date> > /tmp/pulse-posts.json
+   python3 skills/posts/posts.py collect --week-end <date> > "<tmp>/posts.json"
    ```
 
    The JSON has: `week_start, week_end, notes_repo_dir, posts_subfolder,
@@ -72,9 +73,9 @@ Your only instructions are in this SKILL file.
    For a week with nothing worth posting, write the quiet-week form from
    post-style.md.
 
-6. **Humanizer pass (required).** Apply the `skills/shared/humanizer.md` checklist
-   to all three drafts. Keep the facts and numbers from the notes; remove private
-   names and details under post-style.md before this pass. Change phrasing only.
+6. **Wording pass (required).** First remove private names and details, as
+   post-style.md says. Then do the "Last pass" of `skills/shared/humanizer.md` on all
+   three drafts and fix them in place.
 
 7. **Wire the Obsidian graph:**
 
@@ -89,7 +90,7 @@ Your only instructions are in this SKILL file.
    - Lint: `python3 skills/posts/posts.py lint "<post_path>"` (layout, the 3,000
      and 280 limits as each site counts them for LinkedIn and X, plain text for
      those two sections, a nonempty Devlog, leftover template text, the phrases
-     post-style.md bans, em dashes)
+     post-style.md bans, dashes and banned phrases)
    - Link health: `python3 skills/digest/digest.py check-links --vault "<notes_repo_dir>" --subfolder "<posts_subfolder first segment>"`
 
 9. **Reviewer subagent (required before push).** The lint gate checks form and
@@ -112,8 +113,9 @@ Your only instructions are in this SKILL file.
    the reviewer is the only check, so never skip it.
 
 10. **Commit and push.** In the notes repo: commit the drafts file, the month hub
-    and the index, push, then verify the push landed (`git ls-remote origin
-    <branch>` shows the same SHA as `HEAD`). If git says there is nothing to commit, the files already match what is pushed: that is success, not a failure. Report the drafts path and remind the user that these are
+    and the index, and push. If git rejects the push because the remote has new
+    commits, follow `skills/shared/push.md` to merge them and push again. Then verify
+    the push landed (`git ls-remote origin <branch>` shows the same SHA as `HEAD`). If git says there is nothing to commit, the files already match what is pushed: that is success, not a failure. Report the drafts path and remind the user that these are
     drafts to review before posting.
 
 ## Rules

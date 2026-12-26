@@ -34,14 +34,23 @@ SKILL file.
    `today`), else `yesterday`. If the argument is `pending`, follow
    "Catch up on every pending day" below, which runs these steps once per date.
 
-2. **Get the prepared buckets** (fetches the whole day's rows from Convex via
+2. **Make a folder for this date's temporary files.** Run `mktemp -d` once and write
+   the path it prints in place of `<tmp>` in every later command for this date. A shell
+   variable would not last until the next command.
+
+   **Get the prepared buckets** (fetches the whole day's rows from Convex via
    `~/.pulse/.env`, applies the optional label map, buckets by project,
    drops trivial noise, and, if `~/.pulse/project-labels.yaml` has
    `noise_patterns`, folds scratch folders into the session's real project):
 
    ```bash
-   python3 skills/digest/digest.py fetch --date <date> > /tmp/pulse-digest.json
+   python3 skills/digest/digest.py fetch --date <date> > "<tmp>/digest.json"
    ```
+
+   If it exits with code 2 (a bad date, missing credentials, or a note it refuses to
+   rebuild), report its message and stop. After any other error, run it once more; if it
+   fails again, report its message and stop. Never add `--force` unless
+   the user asked for it.
 
    The JSON has: `date, timezone, notes_repo_dir, vault_subfolder, projects_dir,
    hub_prefix, index_name, note_path, event_count, new_row_count, deferred_today,
@@ -56,7 +65,7 @@ SKILL file.
    has only just started" and stop (`fetch --include-today` digests it anyway).
    Otherwise, if `event_count` is 0, write no note and make no commit; if
    `row_ids` is not empty (only trivial prompts), mark those rows processed
-   (`digest.py mark-processed --digest-json /tmp/pulse-digest.json`).
+   (`digest.py mark-processed --digest-json "<tmp>/digest.json"`).
    Report "no captured sessions for <date>" and stop. If `new_row_count` is 0
    and the note at `note_path` already exists, the day is already digested:
    report "nothing new for <date>" and stop. (A missing note is rebuilt from the
@@ -68,14 +77,13 @@ SKILL file.
    - `references/bullet-quality.md` (truth-check against the response, exact
      names/counts, don't bullet plumbing)
    - `references/signals.md` (spot the Decided, Rule, Learned and Bug items)
-   - `skills/shared/humanizer.md` (the AI-writing tells to avoid; applied in step 5b).
-     This is the only tone guide: plain English, no AI vocabulary, no em dashes.
+   - `skills/shared/humanizer.md` (how to word every line; applied again in step 5b)
 
 5. **Get the open loops to carry** from the previous note (and the items already in
    this date's note, which the overwrite would otherwise lose or reword):
 
    ```bash
-   python3 skills/digest/digest.py open-loops --note "<note_path>" > /tmp/pulse-loops.json
+   python3 skills/digest/digest.py open-loops --note "<note_path>" > "<tmp>/loops.json"
    ```
 
    **Then write the note at `note_path`** from both JSONs, using this skill's
@@ -88,13 +96,13 @@ SKILL file.
      heading from `digest.py render-block` so the project label is linked correctly
      (a project becomes `### [[Project]]` only if its note exists in `projects_dir`,
      else `### **Project**`); never hand-type a `[[wikilink]]`. Write the block's
-     bullets to a file first (with your file-writing tool, not `echo` or
+     bullets to `<tmp>/block.md` first (with your file-writing tool, not `echo` or
      `printf`: captured text can contain backticks and `$(...)` that a shell
      would run), then:
 
      ```bash
      python3 skills/digest/digest.py render-block --project "<project>" \
-       --projects-dir "<projects_dir>" --bullets-file /tmp/pulse-block.md
+       --projects-dir "<projects_dir>" --bullets-file "<tmp>/block.md"
      ```
 
      Each block starts with `- Outcome:`, then result bullets, then any
@@ -108,21 +116,10 @@ SKILL file.
      item means the same as something you would write, use its exact text and `since`
      date, in the Work log too. Never write the same item twice in different words.
 
-5b. **Humanizer pass (readability, required).** Before saving, apply the
-   `skills/shared/humanizer.md` checklist to every line you wrote (Summary, Work log,
-   Open loops). It is a checklist, not a script: rewrite in place so
-   the note reads like a person wrote it. Strip the tells it lists (em dashes, AI
-   vocabulary, rule-of-three filler, negative parallelisms, `-ing` pseudo-analysis,
-   inline-header lists, vague attributions). Locally you may invoke the `humanizer`
-   Skill directly; the vendored copy is the fallback for cloud routines where
-   `~/.claude/skills/` is absent. **Hard constraints, never break them:** keep every
-   real file name, path, count, and ID exactly (rewrite phrasing only, never drop or
-   invent a fact); keep bullets terse; do NOT add personality, opinions, or first
-   person (a work log is technical text, so neutral and plain is the correct human
-   voice). Keep the typed prefixes (`Outcome:`, `Decided:`, `Why:`, `Rejected:`,
-   `Bug:`, `Cause:`, `Fix:`, `Rule:`, `Learned:`, `Open:`, `Refs:`), the
-   checkboxes and the `(Project, since ...)` tags exactly; they are the note's
-   format, not inline-header lists. Never reword a carried or `open_in_existing` item.
+5b. **Wording pass (required).** Do the "Last pass" of `skills/shared/humanizer.md` on
+   every line you wrote (Summary, Work log, Open loops) and fix it in place. Keep
+   bullets short and neutral, with no first person. Never reword a carried or
+   `open_in_existing` item.
 
 6. **Wire the Obsidian graph.** Link the note into its month hub and the index
    (idempotent, creates them if missing):
@@ -142,17 +139,17 @@ SKILL file.
    stop working on it and report what still fails (in a `pending` run, go on with
    "When a date fails" below).
 
-   - Lint: `python3 skills/digest/digest.py lint "<note_path>" --loops-json /tmp/pulse-loops.json`
-   - Coverage: `python3 skills/digest/digest.py coverage --digest-json /tmp/pulse-digest.json --note "<note_path>" --projects-dir "<projects_dir>"`
+   - Lint: `python3 skills/digest/digest.py lint "<note_path>" --loops-json "<tmp>/loops.json"`
+   - Coverage: `python3 skills/digest/digest.py coverage --digest-json "<tmp>/digest.json" --note "<note_path>" --projects-dir "<projects_dir>"`
    - Link health: `python3 skills/digest/digest.py check-links --vault "<notes_repo_dir>" --subfolder "<vault_subfolder first segment>"`
 
 7b. **Reviewer subagent (fidelity check, required before push).** The gates in
    step 7 check the note's *form*; they cannot tell whether the bullets are *true*.
    Dispatch a fresh subagent with the Agent tool to check that. Give it exactly:
    - the note you wrote (read `note_path` and paste its full contents), and
-   - the digest JSON `/tmp/pulse-digest.json` (the raw `buckets` with each event's
+   - the digest JSON `<tmp>/digest.json` (the raw `buckets` with each event's
      `prompt` and `response`), and
-   - the open-loops JSON `/tmp/pulse-loops.json`.
+   - the open-loops JSON `<tmp>/loops.json`.
 
    Tell it that `row_ids` also lists trivial rows ("ok", "thanks") that were left
    out of `buckets` on purpose, so an id with no event is not a missing row.
@@ -228,15 +225,16 @@ SKILL file.
 
    In the notes repo, commit the note, the month hub and index from step 6,
    every note carry-forward changed, the project pages, and every relinked note. Push the branch the notes live on (the default
-   branch, never a new `claude/` branch), then verify the push
+   branch, never a new `claude/` branch). If git rejects the push because the remote has
+   new commits, follow `skills/shared/push.md` to merge them and push again. Then verify the push
    landed (`git ls-remote origin <branch>` shows the same SHA as `HEAD`). If git says there is nothing to commit, the files already match what is pushed: that is success, not a failure.
    Only after that, mark the rows:
 
    ```bash
-   python3 skills/digest/digest.py mark-processed --digest-json /tmp/pulse-digest.json
+   python3 skills/digest/digest.py mark-processed --digest-json "<tmp>/digest.json"
    ```
 
-   If the push fails or the SHAs differ, stop and do not mark: the rows stay
+   If the push still fails or the SHAs differ, stop and do not mark: the rows stay
    unprocessed, so the date stays pending. If the push is verified but marking
    fails, run `mark-processed` once more. If it fails again, report it and leave the
    commit: the rows stay pending, and the next `pending` run digests the date again
@@ -262,9 +260,9 @@ that still have unprocessed rows, so a day that failed or was missed is tried ag
    digest" and stop.
 
 2. Run steps 1 to 8 above in full for the first date, its push and its marking
-   included, then for the next date, and so on in the order printed. Fetch each date
-   again in its own step 2; never reuse a `/tmp` file from the date before. Where a
-   step says to stop, only that date stops.
+   included, then for the next date, and so on in the order printed. Each date
+   makes its own `<tmp>` folder in step 2 and fetches again; never use a file from the
+   folder of another date. Where a step says to stop, only that date stops.
 
    Right after the first step 2 that works, before writing anything, check that the
    folders this skill writes to have no uncommitted changes:
@@ -291,8 +289,9 @@ that still have unprocessed rows, so a day that failed or was missed is tried ag
    apply the stash later: the note is rebuilt from the rows.
 
    If the date was already committed and only its push or its marking failed, leave the
-   commit. It passed the gates and the reviewer, and the next push takes it along. Its
-   rows stay unmarked, so the date stays pending.
+   commit. It passed the gates and the reviewer, and the next push takes it along
+   (after a merge conflict, once the user has merged the branch). Its rows stay
+   unmarked, so the date stays pending.
 
    Then carry on with the next date.
 
@@ -301,12 +300,12 @@ that still have unprocessed rows, so a day that failed or was missed is tried ag
 
 ## Rules
 
-- The daily note is derived: always safe to regenerate from the rows.
+- The daily note is derived: safe to regenerate while the backend still has all of
+  the day's rows. Once the day started 30 or more days ago some may be deleted, so
+  `fetch` refuses to rebuild a note that already exists. Report that and stop.
 - Truth lives in the `response`, never claim what you cannot verify there.
-- Plain English, no em dashes, no AI vocabulary (the humanizer pass enforces this).
-- Every note ships through the humanizer pass (step 5b). A note that reads like AI
-  output (em dashes, rule-of-three, AI vocabulary, inline-header lists) is a failed
-  note, even if every fact is correct.
+- Every note goes through the wording pass (step 5b). A note that breaks the writing
+  guide is a failed note, even if every fact is correct.
 - Never hand-type a `[[wikilink]]`. Headings come from `digest.py render-block`;
   graph links come from `digest.py month-links`. This is what keeps the graph free
   of dead links and orphans.

@@ -22,6 +22,8 @@ jobs:
             python: "3.9"
           - os: windows-latest
             python: "3.9"
+          - os: macos-latest
+            python: "3.9"
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -75,32 +77,14 @@ jobs:
       - name: Compile all scripts
         run: python3 -m py_compile skills/*/*.py tests/*.py
 
-      - name: Capture parser and redaction tests
-        run: python3 tests/test_capture.py
-
-      - name: Vendor token redaction tests
-        run: python3 tests/test_redact.py
-
-      - name: Hook install, upgrade and uninstall keep other hooks and user data
-        run: python3 tests/test_install.py
-
-      - name: Daily note structure, open loops, label folding tests
-        run: python3 tests/test_digest.py
-
-      - name: Weekly synth parser tests
-        run: python3 tests/test_synth.py
-
-      - name: Project page tests
-        run: python3 tests/test_projects.py
-
-      - name: Recall search tests
-        run: python3 tests/test_recall.py
-
-      - name: Post writer tests
-        run: python3 tests/test_posts.py
-
-      - name: Standup draft tests
-        run: python3 tests/test_standup.py
+      - name: Every tests/test_*.py
+        run: |
+          failed=""
+          for f in tests/test_*.py; do
+            echo "== $f"
+            python3 "$f" || failed="$failed $f"
+          done
+          if [ -n "$failed" ]; then echo "FAILED:$failed"; exit 1; fi
 
       - name: Link-rendering rule (existence-based)
         run: |
@@ -178,6 +162,23 @@ jobs:
           printf '%s' '{"buckets":{"Auth":{},"Authentication":{}}}' > /tmp/bkts2.json
           printf -- '---\nx: 1\n---\n\n# Week\n\n## What you worked on\n\n- **Authentication** (2 days): x\n\n## Sources\n\nx\n' > /tmp/wk3.md
           if python3 skills/synth/synth.py coverage --buckets /tmp/bkts2.json --weekly-note /tmp/wk3.md; then echo "coverage should have failed (Auth is only a substring of Authentication)"; exit 1; fi
+
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install pinned dependencies
+        run: npm ci
+
+      - name: Type-check and test the HTTP API without a deployment
+        run: npm test
 
   secrets:
     runs-on: ubuntu-latest

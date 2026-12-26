@@ -20,7 +20,7 @@ Work out two full paths first, then use them in every command. Exported variable
 
    if top="$(git rev-parse --show-toplevel 2>/dev/null)"; then cd "$top/.."; fi
    [ -d "$NOTES_REPO" ] || git clone "https://x-access-token:${GITHUB_TOKEN}@${NOTES_REPO_REMOTE#https://}" "$NOTES_REPO"
-   [ -d pulse ] || git clone --branch v0.3.3 --depth 1 https://github.com/muhammademanaftab/pulse.git pulse
+   [ -d pulse ] || git clone --branch v0.4.0 --depth 1 https://github.com/muhammademanaftab/pulse.git pulse
    echo "NOTES=$(cd "$NOTES_REPO" && git rev-parse --show-toplevel)"
    echo "PULSE=$(cd pulse && git rev-parse --show-toplevel)"
 

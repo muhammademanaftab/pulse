@@ -39,9 +39,9 @@ Each test file runs on its own with `python3`, no test runner needed:
 for f in tests/test_*.py; do python3 "$f" || break; done
 ```
 
-CI runs the same files on Linux and Windows, on Python 3.9 and 3.12, so avoid
-POSIX-only assumptions (open text files with `encoding="utf-8"`, build paths with
-`os.path` or `pathlib`).
+CI runs every `tests/test_*.py` on Linux and Windows with Python 3.9 and 3.12, and on
+macOS with 3.9, so avoid POSIX-only assumptions (open text files with
+`encoding="utf-8"`, build paths with `os.path` or `pathlib`).
 
 ## Branches and pull requests
 
@@ -67,8 +67,7 @@ PRs are reviewed against these, so checking them first saves a round trip:
 - **Few files.** One script per skill. Code that two skills share goes in
   `skills/shared/common.py`, never copied.
 - **A new skill** is one folder under `skills/` with a `SKILL.md` and one script that
-  imports `common`, plus `tests/test_<skill>.py` and a step for it in
-  `.github/workflows/ci.yml`.
+  imports `common`, plus `tests/test_<skill>.py`, which CI picks up by its name.
 - **Tests come with the change.** For a bug, add a test that fails before the fix.
 
 ## Privacy

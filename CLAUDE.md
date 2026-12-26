@@ -50,13 +50,17 @@ digest SKILL" (notes), matching how Eman actually runs it.
 - **Posts:** `skills/posts/posts.py` (`collect`, `post-links`, `lint`) + SKILL.md draft a
   LinkedIn post and an X thread from the weekly note. Drafts only, never posts.
 - **Recall:** `skills/recall/recall.py search` + SKILL.md answer questions from the notes.
-  `install.py recall` installs it to `~/.claude/skills/pulse-recall/`.
+  `install.py` can install it, and rules, brag, wrapped, timesheet and standup, as
+  `/pulse-<name>` skills in `~/.claude/skills/` (or under `CLAUDE_CONFIG_DIR`).
+- **Run by hand:** `skills/rules`, `brag`, `wrapped`, `timesheet` and `standup`, each a
+  script + SKILL.md. All read the notes, except timesheet, which reads Convex.
 - **Routines:** `routines/` holds claude.ai cloud routines (`digest.md` nightly, in the early
   morning; `synth.md` and `posts.md` weekly, on Monday after it) that clone the repo at a pinned tag and run with the machine off.
 - **Shared:** `skills/shared/common.py` holds what the skill scripts share (config,
   timezone, the linking rule, reading daily notes, hub + index wiring); `skills/shared/humanizer.md` is the
-  one tone guide. A new skill is one folder under `skills/` that imports `common`.
-- **Tests:** `tests/test_*.py`, plain asserts, run each file directly with `python3`.
+  one tone guide; `skills/shared/push.md` is what to do when a notes push is rejected. A new skill is one folder under `skills/` that imports `common`.
+- **Tests:** `tests/test_*.py`, plain asserts, run each file directly with
+  `python3`. CI runs every one of them on Linux, macOS and Windows.
 - Scripts are stdlib only and must run on Python 3.9 (the macOS system `python3`).
 
 Rules that are the product: the daily note is derived (regenerate-and-overwrite);
