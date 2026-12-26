@@ -497,6 +497,26 @@ def test_backfill_changes_only_its_own_projects_item_in_later_notes():
     assert projects("2026-06-03") == [("Web App", "open"), ("Notifications", "open")]
 
 
+def test_backfill_closes_an_item_whose_project_was_renamed_later():
+    old, new = "Update the README. (web-app, since Jun 1", "Update the README. (Web App, since Jun 1"
+    done, other = f"- [x] {old}, done Jun 2)", f"- [ ] {ALERTS})"
+    for closed, later, left in (
+        ([done], [f"- [ ] {new})"], []),
+        ([f"- [x] {old}, dropped Jun 2: not needed)"], [f"- [ ] {new})"], []),
+        ([done, other], [other, f"- [ ] {new})"], ["Notifications"]),
+        ([done], ["- [ ] Update the README. (Web App, since Jun 2)"], ["Web App"]),
+        ([done], [other, f"- [ ] {new})"], ["Notifications", "Web App"]),
+        ([done], [f"- [x] {new}, done Jun 3)", other], ["Notifications"]),
+        ([done, f"- [ ] {new})"], [f"- [ ] {new})"], ["Web App"]),
+        ([done, "- [ ] Update the README. (alerts, since Jun 1)"], [other], ["Notifications", "alerts"])):
+        root = vault_with({"2026-06-02": with_loops(*closed), "2026-06-03": with_loops(*later),
+                           "2026-06-04": with_loops(*later)})
+        out = carry_forward(note_path(root, "2026-06-02"))
+        for date in ("2026-06-03", "2026-06-04"):
+            projects = [i["project"] for i in dg.open_items(dg.loops_of(note_path(root, date)))]
+            assert projects == left, (closed, later, projects, out)
+
+
 def test_an_item_reopened_later_is_not_closed_by_a_backfill():
     backfill = GOOD.replace("- Open: Add the preview button to mobile.\n", "").replace(
         "- [ ] Add the preview button to mobile. (Web App, since Jun 2)",

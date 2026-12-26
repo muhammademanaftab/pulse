@@ -265,6 +265,21 @@ def dated_loop_id(item: dict) -> tuple:
     return (*loop_id(item), item["since"])
 
 
+def closed_under_an_old_label(items: list[dict], later: list[dict]) -> set:
+    ids, later_ids = set(map(loop_id, items)), set(map(loop_id, later))
+    gone = [item for item in items if loop_id(item) not in later_ids]
+    new = [item for item in later if loop_id(item) not in ids]
+    closed = set()
+    for item in new:
+        def is_twin(other: dict) -> bool:
+            return (other["text"], other["since"]) == (item["text"], item["since"])
+        old_twins = list(filter(is_twin, gone))
+        only_renames = len(old_twins) >= len(list(filter(is_twin, new)))
+        if only_renames and all(twin["state"] != "open" for twin in old_twins):
+            closed.add(dated_loop_id(item))
+    return closed
+
+
 def edit_loops(path: str, add: list[str], closed: set) -> int:
     """Append `add` to a note's Open loops and drop its open items whose
     (project, text, since) is in `closed`. Skips code fences, keeps line endings.
@@ -295,15 +310,17 @@ def cmd_carry_forward(args) -> int:
     loops = loops_of(args.note)
     items = loop_items(loops)
     pending = [item for item in items if item["state"] == "open"]
-    closed = {dated_loop_id(item) for ln in loops.splitlines()
-              if (item := read_loop(ln)) and item["state"] != "open"}
+    every_item = [item for ln in loops.splitlines() if (item := read_loop(ln))]
+    closed = {dated_loop_id(item) for item in every_item if item["state"] != "open"}
     for note in later:
         if h2_body(strip_code_blocks(read_note(note)), "## Open loops") is None:
             print(f"OK {os.path.basename(note)} predates Open loops, skipped")
             continue
-        matches = pair_loops(items, loop_items(loops_of(note)))
+        present = loop_items(loops_of(note))
+        matches = pair_loops(items, present)
         pending = [item for item, match in zip(items, matches) if item in pending and not match]
-        dropped = edit_loops(note, [item["line"] for item in pending], closed)
+        dropped = edit_loops(note, [item["line"] for item in pending],
+                             closed | closed_under_an_old_label(every_item, present))
         if pending:
             print(f"CARRIED {len(pending)} item(s) into {note}")
         if dropped:
