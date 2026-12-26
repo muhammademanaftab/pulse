@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "rules"))
 import rules
+import common
 
 
 def make_environment(
@@ -217,6 +218,20 @@ def test_existing_claude_file_is_returned_unchanged():
             "date": "2026-11-21",
             "rule": "Keep functions small.",
         }]
+
+
+def test_finds_rules_when_the_folder_and_its_page_spell_an_accent_differently():
+    composed, decomposed = "Caf\u00e9", "Cafe\u0301"
+    for folder, page in ((decomposed, composed), (composed, decomposed)):
+        with tempfile.TemporaryDirectory() as tmp:
+            pages = Path(tmp) / "pages"
+            pages.mkdir()
+            (pages / f"{page}.md").write_text("# Page\n", encoding="utf-8")
+            heading = common.render_label(folder, str(pages)).strip("[]")
+            assert heading != folder
+            result = collect_in(tmp, {"2026-06-01": ["Rule: Test first."]},
+                                project_label=heading, folder=folder)
+            assert result["rules"] == [{"date": "2026-06-01", "rule": "Test first."}], result
 
 
 def main() -> int:

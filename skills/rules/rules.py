@@ -16,6 +16,7 @@ from common import (  # noqa: E402
     canonical_project,
     cfg_get,
     clean_label,
+    fold_name,
     load_config,
     list_dated_notes,
     load_labels,
@@ -95,7 +96,7 @@ def collect(project_dir: Optional[str] = None) -> dict:
             label = block["project"]
             available_labels.add(label)
 
-            if label.casefold() != project.casefold():
+            if fold_name(label) != fold_name(project):
                 continue
 
             matching_block_found = True
