@@ -19,7 +19,7 @@ import re
 import socket
 import sys
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
@@ -36,6 +36,7 @@ def load(name, path):
 
 
 dg = load("digest", os.path.join(REPO, "skills", "digest", "digest.py"))
+common = sys.modules["common"]
 
 GOOD = """---
 date: "2026-06-02"
@@ -233,6 +234,58 @@ def test_banned_phrase_and_dash_fail_full_lint():
     assert "non-trivial" in err.getvalue() and "em/en dash" in err.getvalue(), err.getvalue()
 
 
+def lint_errors(text: str, **kw) -> str:
+    path = note_path(vault_with({**kw.get("earlier", {}), "2026-06-02": text}), "2026-06-02")
+    args = type("A", (), {"notes": [path], "allow_legacy": kw.get("allow_legacy", False), "loops_json": None})
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+        assert dg.cmd_lint(args) == (1 if err.getvalue() else 0)
+    return err.getvalue()
+
+
+def test_project_names_may_hold_a_dash_or_a_banned_word():
+    for name in ("delve", "Foo \u2013 Bar", "Leveraging (v2)"):
+        note = GOOD.replace("Web App", name).replace("Notifications", f"{name} 2").replace(
+            "- Refs: PR #41", f"- See [[{name}]] and [[{name}|the page]].\n- Refs: PR #41")
+        assert lint_errors(note) == "", lint_errors(note)
+        inline = re.sub(r'projects:\n  - ("[^"]*")\n  - ("[^"]*")', r"projects: [\1, \2]", note)
+        assert "projects: [" in inline and lint_errors(inline) == "", lint_errors(inline)
+
+
+def test_project_names_do_not_let_banned_words_into_the_prose():
+    note = GOOD.replace("Web App", "delve")
+    for old, new, line in (
+        ("Made the home page", "We delve into the home page", 14),
+        ("Made the home page", 'Projects: "delve"', 14),
+        ("- Added a preview button.", "- Added a delve button.", 21),
+        ("- Added a preview button.", "- **delve** (2 days): a button.", 21),
+        ("[[delve]]\n\n- Outcome: The home page", "[[delve]]\n\n- Outcome: The delve page", 20),
+        ("- [ ] Add the preview button to mobile. (delve, since Jun 2)",
+         "- [ ] Add the preview button to mobile. (delve, since Jun 2; delve again)", 33),
+        ("tags: [pulse, daily]", "tags: [pulse, delve]", 3),
+        ("PR #41", "[[Web App|delve deeper]]", 24),
+        ("PR #41", "[[delve|delve deeper]]", 24),
+        ("PR #41", "[[delve#We delve in]]", 24),
+        ("PR #41", "[[This delve works]]", 24),
+        ("### [[delve]]", "### [[delve|We delve in]]", 18),
+        ("(delve, since Jun 2)", "(We delve in, since Jun 2)", 33)):
+        errors = lint_errors(note.replace(old, new))
+        assert f"line {line}: AI-tell phrase 'delve'" in errors, (new, errors)
+    assert "line 14: em/en dash" in lint_errors(GOOD.replace("Made the", "Made \u2013 the"))
+
+
+def test_a_carried_item_may_name_a_project_that_only_the_previous_note_has():
+    for name in ("delve", "Foo \u2013 Bar"):
+        loop = f"- [ ] Call Sam. ({name}, since Jun 1)"
+        today = GOOD + loop + "\n"
+        worked_on = GOOD.replace("Web App", name)
+        legacy = worked_on.split("## Open loops")[0] + "## Next\n\n- Call Sam.\n"
+        carried = GOOD.replace("- [ ] Add the preview button to mobile. (Web App, since Jun 2)", loop)
+        for earlier in (carried, legacy):
+            errors = lint_errors(today, earlier={"2026-06-01": earlier})
+            assert errors == "", errors
+        assert "line 34" in lint_errors(today)
+
+
 def test_allow_legacy_skips_structure_only_for_old_notes():
     legacy = "---\nx: 1\n---\n\n# Old\n\n## Summary\n\nS.\n\n## Work log\n\n## Next\n\n- Ship\n"
     root = vault_with({"2026-05-01": legacy, "2026-05-02": legacy.replace("Ship", "Ship \u2014 now")})
@@ -245,7 +298,9 @@ def test_allow_legacy_skips_structure_only_for_old_notes():
 
 
 def test_banned_phrase_inside_code_is_fine():
-    assert not dg.BANNED_RE.search(dg.strip_code("Renamed `non-trivial-check.sh`"))
+    code = "Added a preview button in `non-trivial-check.sh`.\n\n```\ndelve \u2014 deeper\n```\n"
+    errors = lint_errors(GOOD.replace("Added a preview button. Deployed.\n", code))
+    assert errors == "", errors
 
 
 def test_writing_guide_names_every_banned_phrase_and_passes_the_lint():
@@ -380,6 +435,10 @@ def carry_forward(path: str) -> str:
     return out.getvalue()
 
 
+def loop_states(root: str, date: str) -> dict[str, str]:
+    return {i["text"]: i["state"] for i in dg.loop_items(dg.loops_of(note_path(root, date)))}
+
+
 def test_carry_forward_after_backfill():
     later = GOOD.replace("- Open: Add the preview button to mobile.\n", "").replace(
         "- [ ] Add the preview button to mobile. (Web App, since Jun 2)", "- None.")
@@ -388,10 +447,10 @@ def test_carry_forward_after_backfill():
                        "2026-06-04": later.replace("- None.", closed),
                        "2026-06-05": later.replace("\n", "\r\n")})
     assert "CARRIED" in carry_forward(note_path(root, "2026-06-01"))
-    items = lambda d: dg.loop_items(dg.loops_of(note_path(root, d)))
-    assert items("2026-06-03") == {"Add the preview button to mobile.": " ", "Write the release notes.": " "}
-    assert items("2026-06-04") == {"Write the release notes.": "x", "Add the preview button to mobile.": " "}
-    assert items("2026-06-05") == {"Add the preview button to mobile.": " "}
+    items = lambda d: loop_states(root, d)
+    assert items("2026-06-03") == {"Add the preview button to mobile.": "open", "Write the release notes.": "open"}
+    assert items("2026-06-04") == {"Write the release notes.": "done", "Add the preview button to mobile.": "open"}
+    assert items("2026-06-05") == {"Add the preview button to mobile.": "open"}
     with open(note_path(root, "2026-06-05"), encoding="utf-8", newline="") as f:
         raw = f.read()
     assert raw.count("\n") == raw.count("\r\n") > 0
@@ -411,9 +470,9 @@ def test_backfill_that_closes_an_item_closes_it_in_later_notes():
     root = vault_with({"2026-06-03": backfill, "2026-06-04": later, "2026-06-05": extra})
     out = carry_forward(note_path(root, "2026-06-03"))
     assert out.count("CLOSED 1 item(s)") == 2, out
-    items = lambda d: dg.loop_items(dg.loops_of(note_path(root, d)))
+    items = lambda d: loop_states(root, d)
     assert items("2026-06-04") == {} and "- None." in dg.loops_of(note_path(root, "2026-06-04"))
-    assert items("2026-06-05") == {"Call Sam.": " "}
+    assert items("2026-06-05") == {"Call Sam.": "open"}
     for d in ("2026-06-04", "2026-06-05"):
         problems = lint(dg.read_note(note_path(root, d)), root=root, date=d)
         assert problems == [], (d, problems)
@@ -432,13 +491,125 @@ def test_closing_a_carried_item_in_a_later_note_removes_it_from_the_notes_after(
         f.write(text.replace(item, item.replace("[ ]", "[x]").replace("Jun 2)", "Jun 2, done Jun 4)")))
     out = carry_forward(done_on)
     assert "CARRIED" not in out and out.count("CLOSED 1 item(s)") == 1, out
-    states = [dg.loop_items(dg.loops_of(note_path(root, f"2026-06-0{d}"))) for d in (3, 4, 5)]
+    states = [[(i["text"], i["state"]) for i in dg.loop_items(dg.loops_of(note_path(root, f"2026-06-0{d}")))]
+              for d in (3, 4, 5)]
     text = "Add the preview button to mobile."
-    assert states == [{text: " "}, {text: "x"}, {}], states
+    assert states == [[(text, "open")], [(text, "done")], []], states
     for d in ("2026-06-02", "2026-06-03", "2026-06-04", "2026-06-05"):
         problems = lint(dg.read_note(note_path(root, d)), root=root, date=d)
         assert problems == [], (d, problems)
     assert carry_forward(note_path(root, "2026-06-02")) == ""
+
+
+def with_loops(*loops: str, opened: dict[str, str] = {}) -> str:
+    text = GOOD.replace("- Open: Add the preview button to mobile.\n", "")
+    if "Web App" in opened:
+        text = text.replace("- Refs: PR #41", f"- Open: {opened['Web App']}\n- Refs: PR #41")
+    if "Notifications" in opened:
+        text = text.replace("(PR #42).\n", f"(PR #42).\n- Open: {opened['Notifications']}\n")
+    return text.split("## Open loops")[0] + "## Open loops\n\n" + "\n".join(loops or ["- None."]) + "\n"
+
+
+APP = "Update the README. (Web App, since Jun 1"
+ALERTS = "Update the README. (Notifications, since Jun 1"
+
+
+def test_same_text_in_two_projects_is_two_open_loops():
+    root = vault_with({"2026-06-01": with_loops(f"- [ ] {APP})", f"- [ ] {ALERTS})")})
+    both = with_loops(f"- [x] {APP}, done Jun 2)", f"- [ ] {ALERTS})")
+    assert lint(both, root=root) == [], lint(both, root=root)
+    assert_fails(with_loops(f"- [x] {APP}, done Jun 2)"), "is missing", root=root)
+    assert_fails(with_loops(f"- [ ] {APP})"), "(Notifications)", root=root)
+    assert_fails(with_loops("- [ ] Update the README. (Web App, since Jun 2)"), "is missing",
+                 root=vault_with({"2026-06-01": with_loops(f"- [ ] {ALERTS})")}))
+
+
+def test_closed_item_may_be_open_in_another_project():
+    path = note_path(vault_with({}), "2026-06-02")
+    closed = [f"- [x] {APP}, done Jun 2)"]
+    good = with_loops(f"- [ ] {ALERTS})", closed[0])
+    assert dg.lint_structure(good, path, closed) == [], dg.lint_structure(good, path, closed)
+    bad = with_loops(f"- [ ] {APP})", f"- [x] {ALERTS}, done Jun 2)")
+    assert any("must stay closed" in p for p in dg.lint_structure(bad, path, closed))
+    twice = [closed[0], "- [x] Update the README. (Web App, since Jun 2, done Jun 2)"]
+    assert dg.lint_structure(with_loops(*twice), path, twice) == []
+
+
+def test_new_open_bullet_may_repeat_the_text_of_another_projects_item():
+    root = vault_with({"2026-06-01": with_loops(f"- [ ] {ALERTS})")})
+    opened = {"Web App": "Update the README."}
+    good = with_loops(f"- [ ] {ALERTS})", "- [ ] Update the README. (Web App, since Jun 2)", opened=opened)
+    assert lint(good, root=root) == [], lint(good, root=root)
+    assert_fails(with_loops(f"- [ ] {ALERTS})", opened=opened), "is not an open `- [ ]` item", root=root)
+    assert_fails(with_loops(f"- [ ] {ALERTS})", opened={"Notifications": "Update the README."}),
+                 "carried items stay in ## Open loops only", root=root)
+    assert_fails(with_loops("- [ ] Update the README. (Web App, since Jun 2)",
+                            opened={**opened, "Notifications": "Update the README."}), "'Notifications'")
+
+
+def test_untagged_and_renamed_items_in_older_notes_still_match():
+    untagged = vault_with({"2026-06-01": with_loops("- [ ] Update the README.")})
+    assert lint(with_loops(f"- [ ] {APP})"), root=untagged) == []
+    renamed = vault_with({"2026-06-01": with_loops("- [ ] Update the README. (web-app, since Jun 1)")})
+    for loop in (f"- [ ] {APP})", "- [x] Update the README. (WEB-APP, since Jun 1, done Jun 2)"):
+        assert lint(with_loops(loop), root=renamed) == [], loop
+    closed = ["- [x] Update the README."]
+    note = with_loops(f"- [ ] {ALERTS})", f"- [x] {APP}, done Jun 2)")
+    assert dg.lint_structure(note, note_path(vault_with({}), "2026-06-02"), closed) == []
+
+
+def test_backfill_changes_only_its_own_projects_item_in_later_notes():
+    root = vault_with({"2026-06-02": with_loops(f"- [x] {APP}, done Jun 2)", f"- [ ] {ALERTS})"),
+                       "2026-06-03": with_loops(f"- [ ] {APP})", f"- [ ] {ALERTS})"),
+                       "2026-06-04": with_loops(f"- [ ] {APP})"),
+                       "2026-06-05": with_loops("- [x] Update the README.")})
+    out = carry_forward(note_path(root, "2026-06-02"))
+    projects = lambda d: [(i["project"], i["state"]) for i in dg.loop_items(dg.loops_of(note_path(root, d)))]
+    assert projects("2026-06-03") == [("Notifications", "open")], out
+    assert projects("2026-06-04") == [], out
+    assert projects("2026-06-05") == [(None, "done")], out
+    reopened = with_loops(f"- [x] {APP}, done Jun 2)", "- [ ] Update the README. (Web App, since Jun 2)")
+    root = vault_with({"2026-06-02": reopened, "2026-06-03": with_loops(f"- [ ] {APP})")})
+    assert "CLOSED 1 item(s)" in carry_forward(note_path(root, "2026-06-02"))
+    root = vault_with({"2026-06-02": with_loops(f"- [ ] {APP})", f"- [ ] {ALERTS})"),
+                       "2026-06-03": with_loops(f"- [ ] {APP})")})
+    carry_forward(note_path(root, "2026-06-02"))
+    assert projects("2026-06-03") == [("Web App", "open"), ("Notifications", "open")]
+
+
+def test_backfill_closes_an_item_whose_project_was_renamed_later():
+    old, new = "Update the README. (web-app, since Jun 1", "Update the README. (Web App, since Jun 1"
+    done, other = f"- [x] {old}, done Jun 2)", f"- [ ] {ALERTS})"
+    for closed, later, left in (
+        ([done], [f"- [ ] {new})"], []),
+        ([f"- [x] {old}, dropped Jun 2: not needed)"], [f"- [ ] {new})"], []),
+        ([done, other], [other, f"- [ ] {new})"], ["Notifications"]),
+        ([done], ["- [ ] Update the README. (Web App, since Jun 2)"], ["Web App"]),
+        ([done], [other, f"- [ ] {new})"], ["Notifications", "Web App"]),
+        ([done], [f"- [x] {new}, done Jun 3)", other], ["Notifications"]),
+        ([done, f"- [ ] {new})"], [f"- [ ] {new})"], ["Web App"]),
+        ([done, "- [ ] Update the README. (alerts, since Jun 1)"], [other], ["Notifications", "alerts"])):
+        backfilled = with_loops(*closed).replace("[[Web App]]", "[[web-app]]")
+        root = vault_with({"2026-06-02": backfilled, "2026-06-03": with_loops(*later),
+                           "2026-06-04": with_loops(*later)})
+        out = carry_forward(note_path(root, "2026-06-02"))
+        for date in ("2026-06-03", "2026-06-04"):
+            projects = [i["project"] for i in dg.open_items(dg.loops_of(note_path(root, date)))]
+            assert projects == left, (closed, later, projects, out)
+
+
+def test_backfill_keeps_another_projects_item_with_the_same_text():
+    done, open_alerts = "- [x] Update the README. (A, since Jun 1, done Jun 2)", f"- [ ] {ALERTS})"
+    worked_on_alerts = with_loops(done)
+    alerts_only_in_loops = with_loops(done, "- [ ] Call Sam. (Notifications, since Jun 1)").replace(
+        "### **Notifications**", "### **A**")
+    closed_twice = with_loops(done, done).replace("[[Web App]]", "[[A]]").replace("**Notifications**", "**B**")
+    for backfilled, later in ((worked_on_alerts, [open_alerts]), (alerts_only_in_loops, [open_alerts]),
+                              (closed_twice, [f"- [ ] {APP})", open_alerts])):
+        root = vault_with({"2026-06-02": backfilled, "2026-06-03": with_loops(*later)})
+        out = carry_forward(note_path(root, "2026-06-02"))
+        left = [item["line"] for item in dg.open_items(dg.loops_of(note_path(root, "2026-06-03")))]
+        assert set(later) <= set(left), (later, left, out)
 
 
 def test_an_item_reopened_later_is_not_closed_by_a_backfill():
@@ -466,6 +637,54 @@ def test_check_links_resolves_pages_outside_the_scanned_folder():
         assert run(None) == 1
 
 
+def write_files(files: dict[str, str]) -> str:
+    root = tempfile.mkdtemp()
+    for rel, text in files.items():
+        os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+        with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+            f.write(text)
+    return root
+
+
+def link_errors(files: dict[str, str]) -> str:
+    args = type("A", (), {"vault": write_files(files), "subfolder": "Pulse"})
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+        assert dg.cmd_check_links(args) == (1 if err.getvalue() else 0)
+    return err.getvalue()
+
+
+def test_a_label_links_to_a_page_whose_name_differs_only_in_case():
+    root = write_files({"Web App.md": "x", "Caf\u00e9.md": "x"})
+    for label, want in (("web app", "[[Web App]]"), ("Web App", "[[Web App]]"), ("CAF\u00c9", "[[Caf\u00e9]]"),
+                        ("web", "**web**"), ("../x", "**../x**")):
+        assert common.render_label(label, root) == want, (label, common.render_label(label, root))
+    assert common.render_label("web app", os.path.join(root, "missing")) == "**web app**"
+    assert common.render_label("web app", None) == "**web app**"
+
+
+def test_check_links_ignores_case_like_obsidian_does():
+    files = {"Pulse/Projects/Web App.md": "# Web App\n", "Pulse/Daily/a.md": "[[web app]] [[pulse/projects/WEB APP]]\n"}
+    assert link_errors(files) == ""
+    assert "DEAD LINK  [[web apps]]" in link_errors({**files, "Pulse/Daily/a.md": "[[web apps]] [[a]]\n"})
+
+
+def test_check_links_finds_images_and_other_attachments():
+    files = {"Pulse/Daily/a.md": "![[shot.png]] ![[Shot.PNG|300]] [[report.pdf#page=2]] [[files/report.pdf]]\n",
+             "attachments/shot.png": "x", "files/report.pdf": "x"}
+    assert link_errors(files) == ""
+    for missing in ("attachments/shot.png", "files/report.pdf"):
+        errors = link_errors({k: v for k, v in files.items() if k != missing})
+        assert f"DEAD LINK  [[{os.path.basename(missing)}]]" in errors, errors
+
+
+def test_check_links_does_not_take_a_file_without_an_extension_for_a_page():
+    files = {"Pulse/Daily/a.md": "[[web]] [[x/web]] [[a]]\n", "x/web": "x", "LICENSE": "x"}
+    errors = link_errors(files)
+    assert "DEAD LINK  [[web]]" in errors and "DEAD LINK  [[x/web]]" in errors, errors
+    assert "DEAD LINK  [[LICENSE]]" in link_errors({**files, "Pulse/Daily/a.md": "[[LICENSE]] [[a]]\n"})
+    assert link_errors({**files, "Pulse/Projects/web.md": "x", "x/web.md": "x"}) == ""
+
+
 def test_labels_are_cleaned_and_a_bad_date_is_a_clean_error():
     assert dg.clean_label('say "hi" a*b') == "say hi a b"
     assert dg.clean_label("client/server: v2") == "client server v2"
@@ -474,6 +693,37 @@ def test_labels_are_cleaned_and_a_bad_date_is_a_clean_error():
     with contextlib.redirect_stderr(io.StringIO()) as err:
         assert dg.cmd_fetch(type("A", (), {"date": "2026-13-01", "include_today": False})) == 2
     assert "--date must be" in json.loads(err.getvalue())["error"]
+
+
+def test_a_date_is_a_real_day_written_as_yyyy_mm_dd():
+    assert common.parse_day("2028-02-29", "--date").isoformat() == "2028-02-29"
+    for bad in ("2026-6-2", "2026-02-30", "20260602", "2026-06-02\n", "2026-06-02T00", "\u0662026-06-02"):
+        for check in (common.parse_day, lambda value, name: dg.resolve_date(value, common.timezone.utc)):
+            try:
+                assert False, (bad, check(bad, "--date"))
+            except ValueError as error:
+                assert str(error) == f"--date must be a real date as YYYY-MM-DD, got {bad!r}", error
+
+
+def test_section_headings_typed_with_other_capitals_still_count():
+    by_hand = PREV.replace("## Open loops", "## Open Loops").replace("## Work log", "## Work Log")
+    root = vault_with({"2026-06-01": by_hand})
+    _, out = run_open_loops(note_path(root, "2026-06-02"))
+    assert [c["text"] for c in out["carry"]] == ["Add the preview button to mobile.", "Write the release notes."], out
+    assert_fails(GOOD, "open loop from 2026-06-01.md is missing", root=root)
+    assert lint(by_hand, date="2026-06-01") == [], lint(by_hand, date="2026-06-01")
+    root = vault_with({"2026-06-01": PREV, "2026-06-02": with_loops().replace("## Open loops", "## Open Loops")})
+    assert "CARRIED 2 item(s)" in carry_forward(note_path(root, "2026-06-01"))
+    assert list(loop_states(root, "2026-06-02").values()) == ["open", "open"]
+
+
+def test_carry_forward_writes_past_an_inline_fence():
+    for fence in ("```make x```", "```\n## Open loops\n```", "```make x``` and ```make y```"):
+        note = with_loops().replace("- Refs: PR #41", f"- Refs: PR #41\n{fence}")
+        root = vault_with({"2026-06-01": PREV, "2026-06-02": note})
+        assert "CARRIED 2 item(s)" in carry_forward(note_path(root, "2026-06-01"))
+        assert list(loop_states(root, "2026-06-02").values()) == ["open", "open"], fence
+        assert fence in dg.read_note(note_path(root, "2026-06-02"))
 
 
 def test_carry_forward_skips_legacy_notes_and_fenced_headings():
@@ -527,7 +777,7 @@ def test_fetch_reads_whole_day_and_marks_only_new_rows():
     assert got["event_count"] == 2 and [b["project"] for b in got["buckets"]] == ["Web App"], got
 
 
-def with_fake_convex(fn, respond):
+def with_fake_convex(fn, respond, **extra_env):
     """Run fn() with Convex creds set and urlopen replaced; returns the requests seen."""
     seen = []
 
@@ -543,7 +793,7 @@ def with_fake_convex(fn, respond):
         return Resp(json.dumps(respond(req)).encode())
 
     env = {"PULSE_HOME": tempfile.mkdtemp(), "CONVEX_URL": "https://x.example",
-           "CONVEX_TOKEN": "t", "PULSE_TZ": "UTC"}
+           "CONVEX_TOKEN": "t", "PULSE_TZ": "UTC", **extra_env}
     old_env, old_open = {k: os.environ.get(k) for k in env}, dg.urlopen
     os.environ.update(env)
     dg.urlopen = fake_urlopen
@@ -685,6 +935,54 @@ def test_install_probe_row_is_marked_but_never_digested():
     assert got["event_count"] == 0 and got["buckets"] == [] and got["row_ids"] == ["p"], got
 
 
+def fetch_day(days_ago: int, home: str, force: bool = False):
+    date = (datetime.now(common.timezone.utc) - timedelta(days=days_ago)).strftime("%Y-%m-%d")
+    out, err, codes = io.StringIO(), io.StringIO(), []
+
+    def run():
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            codes.append(dg.cmd_fetch(type("A", (), {"date": date, "include_today": False, "force": force})))
+
+    with open(os.path.join(home, "config.yaml"), "w", encoding="utf-8") as f:
+        f.write(f"notes_repo: '{home}'\n")
+    with_fake_convex(run, lambda req: {"rows": [], "retentionDays": None}, PULSE_HOME=home, PULSE_TZ="UTC",
+                     NOTES_REPO="", PULSE_VAULT_SUBFOLDER="")
+    return date, codes[0], out.getvalue(), err.getvalue()
+
+
+def test_fetch_refuses_to_rebuild_an_old_day_that_has_a_note():
+    home = tempfile.mkdtemp()
+    old, code, out, _ = fetch_day(30, home)
+    assert code == 0 and json.loads(out)["date"] == old
+    recent, _, _, _ = fetch_day(29, home)
+    for date in (old, recent):
+        folder = os.path.join(home, "Pulse", "Daily", date[:7])
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, f"{date}.md"), "w", encoding="utf-8") as f:
+            f.write(GOOD)
+    _, code, out, err = fetch_day(30, home)
+    assert code == 2 and not out, (code, out)
+    message = json.loads(err)
+    assert "Nothing was changed" in message["error"] and message["date"] == old, err
+    assert "--force" not in message["error"] and "Only the user can" in message["error"], err
+    assert fetch_day(30, home, force=True)[1] == 0
+    assert fetch_day(29, home)[1] == 0
+    assert fetch_day(31, home)[1] == 0
+
+
+def test_a_day_is_old_30_days_after_it_started_whatever_the_clocks_did():
+    class SpringForward(tzinfo):
+        def utcoffset(self, moment):
+            return timedelta(hours=2 if moment.replace(tzinfo=None) >= datetime(2026, 3, 29, 2) else 1)
+
+        def dst(self, moment):
+            return self.utcoffset(moment) - timedelta(hours=1)
+
+    zone = SpringForward()
+    assert not dg.rows_may_be_deleted("2026-03-10", datetime(2026, 4, 9, 0, 59, tzinfo=zone))
+    assert dg.rows_may_be_deleted("2026-03-10", datetime(2026, 4, 9, 1, 0, tzinfo=zone))
+
+
 def test_mark_processed_batches_by_500():
     ids = [f"id{i}" for i in range(1200)]
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
@@ -773,7 +1071,7 @@ def test_mapping_beats_noise_pattern_and_bad_regex_warns():
     events = [{"ts": 1, "cwd": "/u/repo", "project": "repo", "session": "s"}]
     with contextlib.redirect_stderr(io.StringIO()) as err:
         assert dg.resolve_labels(events, labels) == ["Pulse"]
-        assert not dg.is_noise_folder({"cwd": "/u/x", "project": "x"}, labels)
+        assert not common.is_noise_folder({"cwd": "/u/x", "project": "x"}, labels)
     assert "bad regex" in err.getvalue(), err.getvalue()
 
 
@@ -787,16 +1085,64 @@ def test_config_values_keep_a_hash_inside_quotes_or_without_a_space():
 
 
 def test_label_comments_keep_hash_in_values():
-    assert dg.strip_comment('  "C# Tools": Tools  # note') == '  "C# Tools": Tools  '
-    assert dg.strip_comment('  - regex: "^tmp#?$"') == '  - regex: "^tmp#?$"'
-    assert dg.strip_comment("# whole line") == ""
-    assert dg.strip_comment("  bobs-app: Bob's App  # personal") == "  bobs-app: Bob's App  "
+    assert common.strip_comment('  "C# Tools": Tools  # note') == '  "C# Tools": Tools  '
+    assert common.strip_comment('  - regex: "^tmp#?$"') == '  - regex: "^tmp#?$"'
+    assert common.strip_comment("# whole line") == ""
+    assert common.strip_comment("  bobs-app: Bob's App  # personal") == "  bobs-app: Bob's App  "
 
 
 def test_tag_allows_parentheses_in_project():
     line = "- [ ] Ship it. (Web App (beta), since Jun 2)"
     assert dg.LOOP_TAG_RE.search(line).group("project") == "Web App (beta)"
     assert dg.loop_text(line) == "Ship it."
+
+
+def test_tag_allows_parentheses_and_full_month_names_after_since():
+    for tag, project, since in (
+        ("(Alerts, since Jun 2, done Jun 5 (PR #42))", "Alerts", "Jun 2"),
+        ("(Alerts, since Jun 2; retried Jun 3 (failed), done Jun 5 (PR #42))", "Alerts", "Jun 2"),
+        ("(Web App (beta), since June 2, dropped June 5: replaced (see #9))", "Web App (beta)", "Jun 2"),
+        ("(Alerts, since May 12)", "Alerts", "May 12")):
+        item = common.read_loop(f"- [x] Load test (staging). {tag}")
+        assert item["text"] == "Load test (staging).", (tag, item)
+        assert (item["project"], item["since"]) == (project, since), (tag, item)
+    for line in ("- [ ] Load test. (Alerts, since Release 2)", "- [ ] Load test. (Alerts, since Jun 2) again"):
+        item = common.read_loop(line)
+        assert (item["text"], item["project"], item["since"]) == (line[6:], None, None), item
+    assert common.read_loop("- None.") is None
+
+
+def test_loop_state_tells_done_from_dropped():
+    for mark, progress, state in (
+        (" ", "", "open"), (" ", "; dropped the first plan", "open"),
+        ("x", "", "done"), ("X", ", done Jun 5", "done"), ("x", "; dropped the cache, done Jun 5", "done"),
+        ("x", ", dropped Jun 5: stale", "dropped"), ("x", ", dropped Jun 5: replaced, done by Sam", "dropped"),
+        ("x", "; retried Jun 3 (failed), dropped June 5: not needed", "dropped"),
+        ("x", "; retried, done with half, dropped Jun 2: replaced", "dropped"),
+        ("x", "; retried, dropped the cache, done Jun 5", "done"),
+        ("x", ", dropped: not needed", "dropped")):
+        line = f"- [{mark}] Load test. (Alerts, since Jun 2{progress})"
+        assert common.read_loop(line)["state"] == state, line
+    assert common.read_loop("- [x] Load test, dropped")["state"] == "done"
+
+
+def test_closed_item_with_parentheses_or_a_full_month_passes_lint():
+    closed = GOOD.replace("- Open: Add the preview button to mobile.\n", "").replace(
+        "- [ ] Add the preview button to mobile. (Web App, since Jun 2)",
+        "- [x] Add the preview button to mobile. (Web App, since May 30, done Jun 2 (PR #42))")
+    assert lint(closed) == [], lint(closed)
+    closed = closed.replace("since May 30, done Jun 2 (PR #42)", "since May 30, done June 2")
+    assert lint(closed) == [], lint(closed)
+
+
+def test_full_month_name_has_an_age_and_closes_later_items():
+    assert dg.since_age("June 2", "2026-06-09") == 7
+    assert dg.since_age("September 30", "2026-10-01") == 1
+    later = GOOD.replace("- Open: Add the preview button to mobile.\n", "")
+    backfill = later.replace("- [ ] Add the preview button to mobile. (Web App, since Jun 2)",
+                             "- [x] Add the preview button to mobile. (Web App, since June 2, done Jun 3)")
+    root = vault_with({"2026-06-03": backfill, "2026-06-04": later})
+    assert "CLOSED 1 item(s)" in carry_forward(note_path(root, "2026-06-03"))
 
 
 def test_defer_today_before_noon_only():

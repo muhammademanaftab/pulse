@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from urllib.request import Request
 
@@ -19,6 +20,7 @@ MONTHS = ["January", "February", "March", "April", "May", "June", "July",
 DASH_RE = re.compile(r"[—–]")
 FENCE_RE = re.compile(r"```.*?```", re.S)
 CODE_RE = re.compile(r"`[^`\n]*`")
+LINK_TARGET_RE = re.compile(r"\[\[([^\]|#\n]+)")
 MONTH_DIR_RE = re.compile(r"^\d{4}-\d{2}$")
 UNSAFE_LABEL_RE = re.compile(r'[\\/:*?"<>|#^\[\]]')
 DATE_FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.md$")
@@ -33,8 +35,12 @@ ANY_H3_RE = re.compile(r"^###\s")
 H2_RE = re.compile(r"^##\s")
 BULLET_RE = re.compile(r"^\s*-\s+(.*)$")
 TASK_RE = re.compile(r"^- \[( |x|X)\] (.+)$")
+DAY = rf"(?:{'|'.join(MONTHS)}|[A-Z][a-z]{{2}}) \d{{1,2}}"
 LOOP_TAG_RE = re.compile(
-    r"\s*\((?P<project>(?:[^()]|\([^()]*\))*?),\s*since (?P<since>[A-Z][a-z]{2} \d{1,2})[^()]*\)\s*$")
+    rf"\s*\((?P<project>(?:[^()]|\([^()]*\))*?),\s*since (?P<since>{DAY})"
+    r"(?P<progress>(?:[^()]|\([^()]*\))*)\)\s*$")
+CLOSED_ON_RE = re.compile(rf",\s*(done|dropped) {DAY}\b")
+CLOSED_AS_RE = re.compile(r",\s*(done|dropped)\b")
 
 
 def strip_code(text: str) -> str:
@@ -44,6 +50,22 @@ def strip_code(text: str) -> str:
 def strip_code_blocks(text: str) -> str:
     """Blank out fenced code but keep the line count."""
     return FENCE_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+
+
+def is_one_of(name: str, names) -> bool:
+    return fold_name(name.strip()) in map(fold_name, names)
+
+
+def style_problems(text: str, project_names=()) -> list[str]:
+    problems = []
+    for number, line in enumerate(text.splitlines(), 1):
+        prose = LINK_TARGET_RE.sub(
+            lambda link: "" if is_one_of(link.group(1), project_names) else link.group(0), line)
+        if DASH_RE.search(prose):
+            problems.append(f"line {number}: em/en dash")
+        if (word := BANNED_RE.search(prose)):
+            problems.append(f"line {number}: AI-tell phrase {word.group(0)!r} (see humanizer.md)")
+    return problems
 
 
 def utf8_stdio() -> None:
@@ -105,13 +127,34 @@ def get_tz(cfg: dict):
     return timezone.utc
 
 
+def without_note_links(text: str) -> str:
+    cfg = load_config()
+    hub = cfg_get(cfg, "hub_prefix", "PULSE_HUB_PREFIX", "Pulse")
+    folders = [cfg_get(cfg, "vault_subfolder", "PULSE_VAULT_SUBFOLDER", "Pulse/Daily"),
+               cfg_get(cfg, "weekly_subfolder", "PULSE_WEEKLY_SUBFOLDER", "Pulse/Weekly")]
+    hubs = [cfg_get(cfg, "weekly_hub_prefix", "PULSE_WEEKLY_HUB_PREFIX", f"{hub} Weekly"),
+            cfg_get(cfg, "posts_hub_prefix", "PULSE_POSTS_HUB_PREFIX", f"{hub} Posts")]
+    names = [re.escape(folder.strip("/")) + r"/+\d{4}-\d{2}/\d{4}-\d{2}-\d{2}" for folder in folders]
+    names += [re.escape(prefix) + r" \d{4}-\d{2}" for prefix in hubs]
+    return re.sub(rf"\[\[(?:{'|'.join(names)})(?=[\]|])", "[[", text)
+
+
+def parse_day(value: str, name: str = "date") -> date:
+    try:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            raise ValueError
+        return date.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{name} must be a real date as YYYY-MM-DD, got {value!r}") from None
+
+
 def resolve_week_end(arg: str | None, tz) -> date:
     """Sunday of the most recently completed calendar week, or the given date."""
     if arg:
         try:
-            day = datetime.strptime(arg, "%Y-%m-%d").date()
-        except ValueError:
-            print(f"ERROR: --week-end must be YYYY-MM-DD, got {arg!r}", file=sys.stderr)
+            day = parse_day(arg, "--week-end")
+        except ValueError as error:
+            print(f"ERROR: {error}", file=sys.stderr)
             sys.exit(1)
         if day.weekday() != 6:
             sunday = day + timedelta(days=6 - day.weekday())
@@ -123,12 +166,22 @@ def resolve_week_end(arg: str | None, tz) -> date:
     return today - timedelta(days=today.weekday() + 1)
 
 
+def fold_name(name: str) -> str:
+    return unicodedata.normalize("NFC", name).lower()
+
+
+def project_page(label: str, projects_dir: str | None) -> str | None:
+    folder = os.path.expanduser(projects_dir or "")
+    pages = sorted(f[:-3] for f in os.listdir(folder) if f.endswith(".md")) if os.path.isdir(folder) else []
+    if label in pages:
+        return label
+    return next((page for page in pages if fold_name(page) == fold_name(label)), None)
+
+
 def render_label(label: str, projects_dir: str | None) -> str:
     """Wikilink iff the project note exists, else bold. No dead links possible."""
-    if projects_dir and os.path.isfile(
-            os.path.join(os.path.expanduser(projects_dir), f"{label}.md")):
-        return f"[[{label}]]"
-    return f"**{label}**"
+    page = project_page(label, projects_dir)
+    return f"[[{page}]]" if page else f"**{label}**"
 
 
 def upsert_list(text: str, heading: str, new_line: str, reverse: bool = False):
@@ -167,14 +220,11 @@ def link_into_hubs(args, kind: str) -> int:
     """Link the dated note into its month hub, and the hub into the index.
     Idempotent; creates either file if missing. kind is a HUB_KINDS key; args
     carries vault, subfolder, date, hub_prefix, index."""
-    if not re.match(r"^\d{4}-\d{2}-\d{2}$", args.date):
-        print(f"ERROR: --date must be YYYY-MM-DD, got {args.date!r}", file=sys.stderr)
-        return 1
     hub_type, list_heading, per_week, blurb = HUB_KINDS[kind]
     try:
-        d = datetime.strptime(args.date, "%Y-%m-%d")
-    except ValueError:
-        print(f"ERROR: --date is not a real date: {args.date!r}", file=sys.stderr)
+        d = parse_day(args.date, "--date")
+    except ValueError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
         return 1
     ym = args.date[:7]
     mname = f"{MONTHS[d.month - 1]} {d.year}"
@@ -232,7 +282,7 @@ def read_note(path: str) -> str:
 
 
 def h2_body(text: str, heading: str) -> str | None:
-    m = re.search(rf"^{re.escape(heading)}[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    m = re.search(rf"^{re.escape(heading)}[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S | re.I)
     return m.group(1) if m else None
 
 
@@ -240,6 +290,50 @@ def loop_text(line: str) -> str:
     """An Open loops line without its checkbox and `(Project, since ...)` tag."""
     m = TASK_RE.match(line)
     return LOOP_TAG_RE.sub("", m.group(2) if m else line).strip()
+
+
+def short_day(day: str) -> str:
+    month, number = day.split(" ")
+    return f"{month[:3]} {number}"
+
+
+def read_loop(line: str) -> dict | None:
+    task = TASK_RE.match(line)
+    if not task:
+        return None
+    tag = LOOP_TAG_RE.search(line)
+    progress = tag.group("progress") if tag else ""
+    closed = CLOSED_ON_RE.search(progress) or CLOSED_AS_RE.search(progress)
+    return {"line": line, "text": loop_text(line),
+            "project": tag.group("project").strip() if tag else None,
+            "since": short_day(tag.group("since")) if tag else None,
+            "tag": tag.group(0).strip()[1:-1] if tag else None,
+            "state": "open" if task.group(1) == " " else closed.group(1) if closed else "done"}
+
+
+def loop_id(item: dict) -> tuple[str, str]:
+    return fold_name(item["project"] or ""), item["text"]
+
+
+def loop_items(body: str) -> list[dict]:
+    items = [item for line in body.splitlines() if (item := read_loop(line))]
+    return list({loop_id(item): item for item in items}.values())
+
+
+def same_loop_renamed(a: dict, b: dict) -> bool:
+    return a["text"] == b["text"] and (None in (a["since"], b["since"]) or a["since"] == b["since"])
+
+
+def pair_loops(items: list[dict], others: list[dict]) -> list[dict | None]:
+    pairs: list[dict | None] = [None] * len(items)
+    left = list(others)
+    for same in (lambda a, b: loop_id(a) == loop_id(b), same_loop_renamed):
+        for i, item in enumerate(items):
+            matches = [] if pairs[i] else [o for o in left if same(item, o)]
+            if matches:
+                pairs[i] = min(matches, key=lambda o: o["state"] != item["state"])
+                left.remove(pairs[i])
+    return pairs
 
 
 def parse_note(text: str):
@@ -284,6 +378,13 @@ def parse_note(text: str):
     if current:
         blocks.append(current)
     return " ".join(summary_lines).strip(), blocks
+
+
+def note_projects(text: str) -> list[str]:
+    text = strip_code_blocks(text)
+    loops = loop_items(h2_body(text, "## Open loops") or "")
+    return [block["project"] for block in parse_note(text)[1]] + [
+        item["project"] for item in loops if item["project"]]
 
 
 def _unq(s: str) -> str:

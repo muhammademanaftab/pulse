@@ -43,6 +43,9 @@ SKILL file.
    python3 skills/digest/digest.py fetch --date <date> > /tmp/pulse-digest.json
    ```
 
+   If it exits non-zero, report its message and stop. Never add `--force` unless
+   the user asked for it.
+
    The JSON has: `date, timezone, notes_repo_dir, vault_subfolder, projects_dir,
    hub_prefix, index_name, note_path, event_count, new_row_count, deferred_today,
    project_count, buckets:[{project, events:[{ts,timestamp,prompt,response,id}]}],
@@ -300,7 +303,9 @@ that still have unprocessed rows, so a day that failed or was missed is tried ag
 
 ## Rules
 
-- The daily note is derived: always safe to regenerate from the rows.
+- The daily note is derived: safe to regenerate while the backend still has all of
+  the day's rows. Once the day started 30 or more days ago some may be deleted, so
+  `fetch` refuses to rebuild a note that already exists. Report that and stop.
 - Truth lives in the `response`, never claim what you cannot verify there.
 - Plain English, no em dashes, no AI vocabulary (the humanizer pass enforces this).
 - Every note ships through the humanizer pass (step 5b). A note that reads like AI

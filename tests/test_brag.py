@@ -153,6 +153,44 @@ def test_lint_rejects_unsourced_prose_empty_or_duplicate_sections_and_wrong_rang
         assert source in text
 
 
+def test_project_headings_may_hold_a_dash_or_a_banned_word():
+    with tempfile.TemporaryDirectory() as root:
+        write(root, "Pulse/Projects/Foo \u2013 Bar.md", "# Page\n")
+        for name, rendered in (("delve", "**delve**"), ("Foo \u2013 Bar", "[[Foo \u2013 Bar]]")):
+            note(root, "2026-06-02", GOOD.replace("Web App", name))
+            got = collect(root)
+            got["projects"]["Web App"] = got["projects"].pop(name)
+            text = draft(got)
+            assert f"## {rendered}\n" in text and brag.lint_document(text, got) == [], brag.lint_document(text, got)
+            problems = brag.lint_document(text.replace("The home page", "We delve \u2013 the home page"), got)
+            assert [p.split(": ", 1)[1][:14] for p in problems] == ["em/en dash", "AI-tell phrase"], problems
+
+
+def test_citations_may_hold_a_dash_or_a_banned_word_from_the_folder_name():
+    with tempfile.TemporaryDirectory() as root:
+        note(root, "2026-06-02", folder="Log \u2013 delve/Daily")
+        got = collect(root, cfg={"vault_subfolder": "Log \u2013 delve/Daily"})
+        text = draft(got)
+        assert "em/en dash" in " ".join(brag.lint_document(text, got))
+        with patch.dict(os.environ, {"PULSE_VAULT_SUBFOLDER": "Log \u2013 delve/Daily"}):
+            assert brag.lint_document(text, got) == [], brag.lint_document(text, got)
+            for changed in (text.replace("|2026-06-02]]", "|We delve \u2013 in]]"),
+                            text.replace("The home page", "We delve \u2013 the home page")):
+                problems = " ".join(brag.lint_document(changed, got))
+                assert "em/en dash" in problems and "AI-tell phrase 'delve'" in problems, problems
+
+
+def test_projects_that_differ_only_by_case_share_one_heading():
+    with tempfile.TemporaryDirectory() as root:
+        write(root, "Pulse/Projects/Web App.md", "# Web App\n")
+        note(root, "2026-05-31", GOOD.replace("Web App", "web app"))
+        note(root, "2026-06-02")
+        got = collect(root)
+        assert list(got["projects"]) == ["web app", "Notifications"], got
+        project = got["projects"]["web app"]
+        assert project["rendered"] == "[[Web App]]" and len(project["entries"]) == 2, project
+
+
 def test_cli_collect_lint_errors_and_utf8():
     with tempfile.TemporaryDirectory() as root:
         path = note(root, "2026-06-02", GOOD.replace("Alerts no longer", "Caf\u00e9 alerts no longer"))

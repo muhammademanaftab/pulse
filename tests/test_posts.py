@@ -12,6 +12,7 @@ import io
 import json
 import os
 import tempfile
+from unittest.mock import patch
 
 from test_digest import GOOD, REPO, dg, load
 
@@ -172,6 +173,29 @@ def test_devlog_allows_markdown_and_has_no_social_post_length_limit():
     assert po.lint_post(draft) == [], po.lint_post(draft)
 
 
+def test_devlog_links_and_code_are_checked_like_prose():
+    for text in ("See [[We delve \u2013 in]].", "See [[We delve \u2013 in|the page]].", "Ran `delve \u2013 in`.",
+                 "```\ndelve \u2013 in\n```", "```\n\nWe delve \u2013 in.\n\n```"):
+        draft = DRAFT.replace("Next I plan to check the retry path.", text)
+        fails(draft, "AI-tell phrase 'delve'")
+        fails(draft, "em/en dash")
+    fails(DRAFT.replace("Next I plan", "Next I delve in and plan"), "AI-tell phrase 'delve'")
+    fails(DRAFT.replace("Next I plan", "### **Delve deeper**\n\nNext I plan"), "AI-tell phrase 'Delve'")
+
+
+def test_lint_allows_configured_names_in_links_only():
+    draft = DRAFT.replace("[[Pulse/Weekly/", "[[Log \u2013 delve/Weekly/").replace(
+        "[[Pulse Posts", "[[Me \u2013 delve Posts")
+    fails(draft, "em/en dash")
+    with patch.dict(os.environ, {"PULSE_WEEKLY_SUBFOLDER": "Log \u2013 delve/Weekly",
+                                 "PULSE_HUB_PREFIX": "Me \u2013 delve"}):
+        assert po.lint_post(draft) == [], po.lint_post(draft)
+        for old, new in (("|Week of Jun 14]]", "|We delve \u2013 in]]"), ("|June 2026]]", "|We delve \u2013 in]]"),
+                         ("Next I plan", "Me \u2013 delve Posts 2026-06"), ("Next I plan", "[[Me \u2013 delve in]]")):
+            fails(draft.replace(old, new), "AI-tell phrase 'delve'")
+            fails(draft.replace(old, new), "em/en dash")
+
+
 def test_devlog_rejects_placeholders_hype_and_banned_style():
     for text, error in (("<short title>", "## Devlog still has template placeholder"),
                         ("Excited to share a fix", "## Devlog uses a phrase post-style.md bans"),
@@ -225,6 +249,15 @@ def test_collect_gathers_the_week():
     assert got["projects"] == [
         {"project": "Web App", "page": "Pulse/Projects/Web App.md", "about": "The customer site."},
         {"project": "Notifications", "page": None, "about": ""}], got
+
+
+def test_collect_finds_a_page_whose_name_differs_only_in_case():
+    root = vault()
+    with open(os.path.join(root, "Pulse/Daily/2026-06/2026-06-10.md"), "w", encoding="utf-8") as f:
+        f.write(GOOD.replace("Web App", "web app"))
+    os.remove(os.path.join(root, "Pulse/Daily/2026-06/2026-06-09.md"))
+    pages = {p["project"]: p["page"] for p in collect(root, "2026-06-14")["projects"]}
+    assert pages == {"web app": "Pulse/Projects/Web App.md", "Notifications": None}, pages
 
 
 def test_collect_without_a_weekly_note():

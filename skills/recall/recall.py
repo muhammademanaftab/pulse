@@ -16,17 +16,15 @@ import json
 import os
 import re
 import sys
-from datetime import datetime
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    LOOP_TAG_RE, TASK_RE, cfg_get, h2_body, list_dated_notes, load_config, loop_text,
-    parse_note, read_note, strip_code_blocks, utf8_stdio)
+    cfg_get, h2_body, list_dated_notes, load_config, loop_id, parse_day, parse_note, read_loop, read_note,
+    strip_code_blocks, utf8_stdio)
 
 TYPES = ["outcome", "decided", "bug", "rule", "learned", "open", "refs", "result", "summary"]
 PREFIX_RE = re.compile(r"^(Outcome|Decided|Bug|Rule|Learned|Open|Refs): ")
 WORD_RE = re.compile(r"[^\W_][\w.#/-]*")
-DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 LABEL_RE = re.compile(r"\b(?:Outcome|Decided|Why|Rejected|Bug|Cause|Fix|Rule|Learned|Open|Refs):")
 SPLIT_RE = re.compile(r"[._/#-]+")
 STOPWORDS = set("""a about an and are as at be been by did do does for from had has have how i in
@@ -109,25 +107,16 @@ def entries(path: str, vault: str):
             yield {**base, "project": blk["project"],
                    "type": m.group(1).lower() if m else "result", "text": bullet}
     for ln in (h2_body(text, "## Open loops") or "").splitlines():
-        t, tag = TASK_RE.match(ln), LOOP_TAG_RE.search(ln)
-        if t and tag:
-            yield {**base, "project": tag.group("project").strip(), "type": "open",
-                   "text": loop_text(ln), "state": "open" if t.group(1) == " " else "closed"}
+        item = read_loop(ln)
+        if item and item["project"]:
+            yield {**base, "project": item["project"], "type": "open",
+                   "text": item["text"], "state": item["state"], "tag": item["tag"]}
 
 
 def score(entry: dict, query: list[str]) -> int:
     """Two points for each query term found in the line or in its project name."""
     keys = index(entry["text"]) | index(entry["project"] or "")
     return sum(2 for q in query if found(q, keys))
-
-
-def valid_date(value: str | None) -> bool:
-    if value is None:
-        return True
-    try:
-        return bool(DATE_RE.match(value)) and bool(datetime.strptime(value, "%Y-%m-%d"))
-    except ValueError:
-        return False
 
 
 def fail(message: str) -> int:
@@ -141,8 +130,11 @@ def cmd_search(args) -> int:
     if not repo:
         return fail("no notes_repo; run skills/setup/install.py notes")
     for flag, value in (("--since", args.since), ("--until", args.until)):
-        if not valid_date(value):
-            return fail(f"{flag} must be a real date as YYYY-MM-DD, got {value!r}")
+        try:
+            if value is not None:
+                parse_day(value, flag)
+        except ValueError as error:
+            return fail(str(error))
     if args.limit < 1:
         return fail("--limit must be 1 or more")
     vault = os.path.abspath(os.path.expanduser(repo))
@@ -174,7 +166,7 @@ def cmd_search(args) -> int:
     hits.sort(key=lambda h: h["score"], reverse=True)
     seen, unique = set(), []
     for h in hits:
-        key = (h["type"], h["project"], h["text"]) if h["type"] == "open" else id(h)
+        key = loop_id(h) if h["type"] == "open" else id(h)
         if key not in seen:
             seen.add(key)
             unique.append(h)

@@ -21,8 +21,9 @@ from datetime import timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    BANNED_RE, DASH_RE, UNSAFE_LABEL_RE, cfg_get, get_tz, h2_body, link_into_hubs, load_config, notes_repo_dir,
-    parse_note, read_note, resolve_week_end, strip_code_blocks, utf8_stdio)
+    cfg_get, fold_name, get_tz, h2_body, link_into_hubs, load_config, notes_repo_dir,
+    parse_day, parse_note, project_page, read_note, resolve_week_end, strip_code_blocks, style_problems, utf8_stdio,
+    without_note_links)
 
 LINKEDIN_MAX = 3000
 TWEET_MAX = 280
@@ -61,7 +62,7 @@ def cmd_collect(args) -> int:
 
     weekly_rel = f"{weekly}/{ym}/{end}.md"
     has_weekly = os.path.isfile(os.path.join(repo, weekly_rel))
-    notes, summaries, labels = [], [], []
+    notes, summaries, names = [], [], {}
     for offset in range(7):
         iso = (week_start + timedelta(days=offset)).isoformat()
         rel = f"{daily}/{iso[:7]}/{iso}.md"
@@ -71,11 +72,15 @@ def cmd_collect(args) -> int:
         summary, blocks = parse_note(strip_code_blocks(read_note(os.path.join(repo, rel))))
         if summary:
             summaries.append({"date": iso, "summary": summary})
-        labels += [b["project"] for b in blocks if b["project"] not in labels + ["Misc"]]
+        for block in blocks:
+            names.setdefault(fold_name(block["project"]), block["project"])
     pages = []
-    for label in labels:
-        rel = f"{projects}/{label}.md"
-        if UNSAFE_LABEL_RE.search(label) or ".." in label or not os.path.isfile(os.path.join(repo, rel)):
+    for label in names.values():
+        if label == "Misc":
+            continue
+        page = project_page(label, os.path.join(repo, projects))
+        rel = f"{projects}/{page}.md"
+        if not page:
             pages.append({"project": label, "page": None, "about": ""})
             continue
         about = ABOUT_RE.search(read_note(os.path.join(repo, rel)))
@@ -134,8 +139,10 @@ def lint_post(raw: str) -> list[str]:
         if fields.get("type") != "posts":
             problems.append("frontmatter needs `type: posts`")
         for key in ("week_start", "week_end"):
-            if not re.match(r"^\d{4}-\d{2}-\d{2}$", fields.get(key, "").strip("\"'")):
-                problems.append(f"frontmatter `{key}` must be a date as YYYY-MM-DD")
+            try:
+                parse_day(fields.get(key, "").strip("\"'"), f"frontmatter `{key}`")
+            except ValueError as error:
+                problems.append(str(error))
     if not re.search(r"^# \S", raw, re.M):
         problems.append("missing the `# Post drafts, week of ...` title")
     h2s = [m.group(1).rstrip() for m in re.finditer(r"^(## .*)$", raw, re.M)]
@@ -183,12 +190,7 @@ def lint_post(raw: str) -> list[str]:
                         "(the one for this file's `week_end`)")
     if "Part of [[" not in footer:
         problems.append("missing the `Part of [[<posts hub>|<Month YYYY>]]` footer after a `---` rule")
-    for i, line in enumerate(raw.splitlines(), 1):
-        if DASH_RE.search(line):
-            problems.append(f"line {i}: em/en dash")
-        if (w := BANNED_RE.search(line)):
-            problems.append(f"line {i}: AI-tell phrase {w.group(0)!r} (see humanizer.md)")
-    return problems
+    return problems + style_problems(without_note_links(raw))
 
 
 def cmd_lint(args) -> int:
