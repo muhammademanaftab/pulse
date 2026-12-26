@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from common import (  # noqa: E402
     LINK_TARGET_RE, cfg_get, fold_name, get_tz, h2_body, is_one_of, link_into_hubs, load_config, loop_items,
     note_projects, notes_repo_dir, pair_loops, parse_note, read_note, render_label, resolve_week_end, strip_code,
-    strip_code_blocks, style_problems, utf8_stdio)
+    strip_code_blocks, style_problems, utf8_stdio, without_note_links)
 
 WEEKLY_SECTIONS = ["## What you worked on", "## What I skipped (and why)",
                    "## One number to remember", "## Sources"]
@@ -182,7 +182,7 @@ def cmd_lint(args) -> int:
                 problems.append("missing the `Part of [[<weekly hub>|<Month YYYY>]]` footer "
                                 "after a `---` rule")
             names = week_projects(sources)
-            problems += style_problems(without_project_labels(strip_code(body), names), names)
+            problems += style_problems(without_project_labels(without_note_links(strip_code(body)), names), names)
         if problems:
             failed = True
             print(f"FAIL {note}", file=sys.stderr)

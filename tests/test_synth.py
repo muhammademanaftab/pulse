@@ -246,6 +246,22 @@ def test_weekly_lint_skips_project_names_but_not_the_prose():
         assert "AI-tell phrase 'delve'" in errors, new
 
 
+def test_weekly_lint_allows_configured_names_in_links_only():
+    env = {"PULSE_VAULT_SUBFOLDER": "Log \u2013 delve/Daily", "PULSE_HUB_PREFIX": "Me \u2013 delve"}
+    daily, hub = "[[Log \u2013 delve/Daily/2026-06/2026-06-08|Jun 8]]", "[[Me \u2013 delve Weekly 2026-06|June 2026]]"
+    note = WEEKLY.replace("[[Pulse/Daily/2026-06/2026-06-08|Jun 8]]", daily).replace(
+        "[[Pulse Weekly 2026-06|June 2026]]", hub)
+    assert "em/en dash" in weekly_lint(note)
+    with patch.dict(os.environ, env):
+        assert weekly_lint(note) == "", weekly_lint(note)
+        for old, new in (("|Jun 8]]", "|We delve \u2013 in]]"), ("|June 2026]]", "|We delve \u2013 in]]"),
+                         ("Fixed the alerts.", "Me \u2013 delve Weekly 2026-06"),
+                         ("Fixed the alerts.", "[[Me \u2013 delve in]]"),
+                         ("Fixed the alerts.", "[[Log \u2013 delve/Daily/we delve]]")):
+            errors = weekly_lint(note.replace(old, new))
+            assert "em/en dash" in errors and "AI-tell phrase 'delve'" in errors, (new, errors)
+
+
 def test_week_end_must_be_a_sunday():
     assert sy.resolve_week_end("2026-06-14", None).isoformat() == "2026-06-14"
     with contextlib.redirect_stderr(io.StringIO()) as err:

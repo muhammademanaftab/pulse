@@ -126,6 +126,18 @@ def get_tz(cfg: dict):
     return timezone.utc
 
 
+def without_note_links(text: str) -> str:
+    cfg = load_config()
+    hub = cfg_get(cfg, "hub_prefix", "PULSE_HUB_PREFIX", "Pulse")
+    folders = [cfg_get(cfg, "vault_subfolder", "PULSE_VAULT_SUBFOLDER", "Pulse/Daily"),
+               cfg_get(cfg, "weekly_subfolder", "PULSE_WEEKLY_SUBFOLDER", "Pulse/Weekly")]
+    hubs = [cfg_get(cfg, "weekly_hub_prefix", "PULSE_WEEKLY_HUB_PREFIX", f"{hub} Weekly"),
+            cfg_get(cfg, "posts_hub_prefix", "PULSE_POSTS_HUB_PREFIX", f"{hub} Posts")]
+    names = [re.escape(folder.strip("/")) + r"/+\d{4}-\d{2}/\d{4}-\d{2}-\d{2}" for folder in folders]
+    names += [re.escape(prefix) + r" \d{4}-\d{2}" for prefix in hubs]
+    return re.sub(rf"\[\[(?:{'|'.join(names)})(?=[\]|])", "[[", text)
+
+
 def parse_day(value: str, name: str = "date") -> date:
     try:
         if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):

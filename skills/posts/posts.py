@@ -22,7 +22,8 @@ from datetime import timedelta
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
     cfg_get, fold_name, get_tz, h2_body, link_into_hubs, load_config, notes_repo_dir,
-    parse_day, parse_note, project_page, read_note, resolve_week_end, strip_code_blocks, style_problems, utf8_stdio)
+    parse_day, parse_note, project_page, read_note, resolve_week_end, strip_code_blocks, style_problems, utf8_stdio,
+    without_note_links)
 
 LINKEDIN_MAX = 3000
 TWEET_MAX = 280
@@ -189,7 +190,7 @@ def lint_post(raw: str) -> list[str]:
                         "(the one for this file's `week_end`)")
     if "Part of [[" not in footer:
         problems.append("missing the `Part of [[<posts hub>|<Month YYYY>]]` footer after a `---` rule")
-    return problems + style_problems(raw)
+    return problems + style_problems(without_note_links(raw))
 
 
 def cmd_lint(args) -> int:

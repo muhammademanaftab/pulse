@@ -12,6 +12,7 @@ import io
 import json
 import os
 import tempfile
+from unittest.mock import patch
 
 from test_digest import GOOD, REPO, dg, load
 
@@ -180,6 +181,19 @@ def test_devlog_links_and_code_are_checked_like_prose():
         fails(draft, "em/en dash")
     fails(DRAFT.replace("Next I plan", "Next I delve in and plan"), "AI-tell phrase 'delve'")
     fails(DRAFT.replace("Next I plan", "### **Delve deeper**\n\nNext I plan"), "AI-tell phrase 'Delve'")
+
+
+def test_lint_allows_configured_names_in_links_only():
+    draft = DRAFT.replace("[[Pulse/Weekly/", "[[Log \u2013 delve/Weekly/").replace(
+        "[[Pulse Posts", "[[Me \u2013 delve Posts")
+    fails(draft, "em/en dash")
+    with patch.dict(os.environ, {"PULSE_WEEKLY_SUBFOLDER": "Log \u2013 delve/Weekly",
+                                 "PULSE_HUB_PREFIX": "Me \u2013 delve"}):
+        assert po.lint_post(draft) == [], po.lint_post(draft)
+        for old, new in (("|Week of Jun 14]]", "|We delve \u2013 in]]"), ("|June 2026]]", "|We delve \u2013 in]]"),
+                         ("Next I plan", "Me \u2013 delve Posts 2026-06"), ("Next I plan", "[[Me \u2013 delve in]]")):
+            fails(draft.replace(old, new), "AI-tell phrase 'delve'")
+            fails(draft.replace(old, new), "em/en dash")
 
 
 def test_devlog_rejects_placeholders_hype_and_banned_style():

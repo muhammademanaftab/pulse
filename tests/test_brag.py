@@ -166,6 +166,20 @@ def test_project_headings_may_hold_a_dash_or_a_banned_word():
             assert [p.split(": ", 1)[1][:14] for p in problems] == ["em/en dash", "AI-tell phrase"], problems
 
 
+def test_citations_may_hold_a_dash_or_a_banned_word_from_the_folder_name():
+    with tempfile.TemporaryDirectory() as root:
+        note(root, "2026-06-02", folder="Log \u2013 delve/Daily")
+        got = collect(root, cfg={"vault_subfolder": "Log \u2013 delve/Daily"})
+        text = draft(got)
+        assert "em/en dash" in " ".join(brag.lint_document(text, got))
+        with patch.dict(os.environ, {"PULSE_VAULT_SUBFOLDER": "Log \u2013 delve/Daily"}):
+            assert brag.lint_document(text, got) == [], brag.lint_document(text, got)
+            for changed in (text.replace("|2026-06-02]]", "|We delve \u2013 in]]"),
+                            text.replace("The home page", "We delve \u2013 the home page")):
+                problems = " ".join(brag.lint_document(changed, got))
+                assert "em/en dash" in problems and "AI-tell phrase 'delve'" in problems, problems
+
+
 def test_projects_that_differ_only_by_case_share_one_heading():
     with tempfile.TemporaryDirectory() as root:
         write(root, "Pulse/Projects/Web App.md", "# Web App\n")

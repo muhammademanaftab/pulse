@@ -16,7 +16,8 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (
     cfg_get, fold_name, list_dated_notes, load_config, notes_repo_dir,
-    parse_day, parse_note, read_note, render_label, strip_code_blocks, style_problems, utf8_stdio)
+    parse_day, parse_note, read_note, render_label, strip_code_blocks, style_problems, utf8_stdio,
+    without_note_links)
 
 CATEGORIES = ["### Outcomes", "### Decisions and reasons", "### Hard bugs fixed"]
 EMPTY = "No supported accomplishments recorded for this period."
@@ -114,7 +115,8 @@ def lint_document(raw: str, evidence: dict) -> list[str]:
         problems.append("project section has no claims")
     if not seen_projects:
         problems.append("include a project section, or the empty-period statement")
-    return problems + style_problems("\n".join("" if line in projects else line for line in lines))
+    prose = "\n".join("" if line in projects else line for line in lines)
+    return problems + style_problems(without_note_links(prose))
 
 
 def cmd_collect(args) -> int:
