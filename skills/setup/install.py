@@ -44,9 +44,24 @@ STOP_FAILURE_SINCE = (2, 1, 78)
 if os.name == "nt":
     _exe = getattr(sys, "_base_executable", None) or sys.executable
     _py, _hook = (p.replace("\\", "/") for p in (_exe, HOOK_DEST))
-    HOOK_COMMAND = f'"{_py}" "{_hook}" --source claude-code || true'
+    HOOK_PIECE = f'"{_py}" "{_hook}" --source claude-code'
 else:
-    HOOK_COMMAND = 'python3 ~/.pulse/hooks/pulse-capture.py --source claude-code || true'
+    HOOK_PIECE = 'python3 ~/.pulse/hooks/pulse-capture.py --source claude-code'
+HOOK_COMMAND = f"{HOOK_PIECE} || true"
+
+
+def shell_path(name: str) -> str:
+    """Regex for a path ending in name, in quotes or not."""
+    return (rf"""(?:"(?:[^"]*[/\\])?{name}"|'(?:[^']*[/\\])?{name}'|"""
+            rf"""(?:(?:"[^"\s]*"|\\.|[^\s\\;&|()<>"'`])*[/\\])?{name})""")
+
+
+EDGE = r"""\s;&|()<>"'`"""
+HOOK_PIECE_RE = re.compile(
+    rf"(?<![^{EDGE}])" + shell_path(r"(?:python|pypy)[\w.]*") + r"(?:\s+-[A-Za-z]+)*\s+"
+    + shell_path(r"pulse-capture\.py") + r"(?:\s+--source claude-code)?"
+    + rf"(?![^{EDGE}]|\s+--source)")
+OUR_COMMAND_RE = re.compile(rf"\s*{HOOK_PIECE_RE.pattern}\s*(?:\|\|\s*true\s*)?")
 
 
 def die(msg: str) -> None:
@@ -182,10 +197,29 @@ def read_settings(path: str) -> dict:
     return settings
 
 
+def with_hook_piece(command: str) -> str:
+    """The command with our part brought up to date and the user's part as it was."""
+    if OUR_COMMAND_RE.fullmatch(command):
+        return HOOK_COMMAND
+    return HOOK_PIECE_RE.sub(
+        lambda m: m.group(0) if '"' in HOOK_PIECE and command[:m.start()].count('"') % 2
+        else HOOK_PIECE, command)
+
+
+def without_hook_piece(command: str) -> str:
+    """The user's part of the command, empty when all of it is ours."""
+    return "" if OUR_COMMAND_RE.fullmatch(command) else HOOK_PIECE_RE.sub("true", command)
+
+
 def our_hooks(groups) -> list[dict]:
     return [h for group in (groups if isinstance(groups, list) else []) if isinstance(group, dict)
             for h in (group.get("hooks") if isinstance(group.get("hooks"), list) else [])
-            if isinstance(h, dict) and "pulse-capture.py" in str(h.get("command", ""))]
+            if isinstance(h, dict) and isinstance(h.get("command"), str)
+            and "pulse-capture.py" in h["command"]]
+
+
+def removable(groups) -> bool:
+    return any(without_hook_piece(h["command"]) != h["command"] for h in our_hooks(groups))
 
 
 def remove_our_hooks(hooks: dict, event: str) -> None:
@@ -193,7 +227,9 @@ def remove_our_hooks(hooks: dict, event: str) -> None:
     for group in hooks[event]:
         ours = our_hooks([group])
         if ours:
-            group = {**group, "hooks": [h for h in group["hooks"] if h not in ours]}
+            for h in ours:
+                h["command"] = without_hook_piece(h["command"])
+            group["hooks"] = [h for h in group["hooks"] if h not in ours or h["command"]]
         if not ours or group["hooks"]:
             kept_groups.append(group)
     if kept_groups or event == "Stop":
@@ -223,14 +259,14 @@ def install_hook() -> None:
     version = claude_version()
     too_old = version is not None and version < STOP_FAILURE_SINCE
     changes = []
-    if too_old and our_hooks(hooks.get("StopFailure")):
+    if too_old and removable(hooks.get("StopFailure")):
         remove_our_hooks(hooks, "StopFailure")
         changes.append("removed the StopFailure hook (this Claude Code version ignores the "
                        "whole settings file because of it)")
     outdated = [h for groups in hooks.values() for h in our_hooks(groups)
-                if h["command"] != HOOK_COMMAND]
+                if h["command"] != with_hook_piece(h["command"])]
     for h in outdated:
-        h["command"] = HOOK_COMMAND
+        h["command"] = with_hook_piece(h["command"])
     if outdated:
         changes.append("updated the hook command")
     for event in ("Stop", "StopFailure") if version and not too_old else ("Stop",):
@@ -404,13 +440,16 @@ def cmd_uninstall() -> int:
                  if os.path.lexists(path)]
         for path, settings in found:
             hooks = settings.get("hooks", {})
-            events = [event for event, groups in hooks.items() if our_hooks(groups)]
+            events = [event for event, groups in hooks.items() if removable(groups)]
             for event in events:
                 remove_our_hooks(hooks, event)
             if events:
                 removed = True
                 print(f"Removed the Pulse hook ({', '.join(events)}) from "
                       f"{path}{save_settings(path, settings)}")
+            for h in [h for groups in hooks.values() for h in our_hooks(groups)]:
+                print(f"Left a hook in {path} that is not one Pulse wrote; its script is gone, "
+                      f"so change or remove it yourself: {h['command']}")
 
         for hook in (HOOK_DEST, LEGACY_HOOK):
             if os.path.lexists(hook):

@@ -437,6 +437,87 @@ def test_backup_holds_the_last_settings_without_pulse():
         assert backup.read_text(encoding="utf-8") == second
 
 
+WINDOWS_OLD = '"C:/x y/python.exe" "C:/Users/A B/.claude/hooks/pulse-capture.py"'
+WINDOWS_NEW = '"C:/x y/python3.12.exe" "C:/Users/A B/.pulse/hooks/pulse-capture.py" --source claude-code'
+OUR_FORMS = ("python3 ~/.claude/hooks/pulse-capture.py",
+             "python3 ~/.pulse/hooks/pulse-capture.py --source claude-code",
+             "/usr/bin/python3.9 -u /home/a/.claude/hooks/pulse-capture.py",
+             'python3 "$HOME"/.claude/hooks/pulse-capture.py',
+             "python3 '/Users/A B/.claude/hooks/pulse-capture.py'",
+             "python3 /Users/A\\ B/.claude/hooks/pulse-capture.py",
+             "C:\\py\\python.exe C:\\Users\\a\\.claude\\hooks\\pulse-capture.py",
+             WINDOWS_OLD, WINDOWS_OLD + " --source claude-code", WINDOWS_NEW)
+CHAINS = ("{}; notify-send done", "{} || true; notify-send done", "{}&&notify", "{}  ||  echo 'a  b' ",
+          "echo \"it's\" && {} 2>/dev/null || true", "(notify & {}) | tee log", "tee log | {} || true",
+          "bash -c '{}; notify'", "timeout 5 {} || true", "{}; {} || true", "cd /x\n{}\nnotify")
+NOT_OURS = ("~/bin/wrap.sh ~/.pulse/hooks/pulse-capture.py", "python3 ~/bin/my-pulse-capture.py",
+            "python3 ~/bin/wrap.py --run pulse-capture.py", "cat ~/.pulse/hooks/pulse-capture.py",
+            "python3 ~/.pulse/hooks/pulse-capture.py.old", "python3 ~/pulse-capture.py --source mine")
+
+
+@contextlib.contextmanager
+def hook_piece(piece):
+    with patch.multiple(setup, HOOK_PIECE=piece, HOOK_COMMAND=piece + " || true"):
+        yield
+
+
+def test_upgrade_changes_only_our_part_of_a_command():
+    for piece in (setup.HOOK_PIECE, WINDOWS_NEW):
+        with hook_piece(piece):
+            for form in OUR_FORMS:
+                for alone in (form, f"{form} || true", f" {form}||true "):
+                    assert setup.with_hook_piece(alone) == setup.HOOK_COMMAND, alone
+                for chain in CHAINS:
+                    command = chain.replace("{}", form)
+                    if chain.startswith("bash") and "'" in form:
+                        continue
+                    updated = setup.with_hook_piece(command)
+                    assert updated == chain.replace("{}", piece), (command, updated)
+                    assert setup.with_hook_piece(updated) == updated, updated
+            for command in NOT_OURS:
+                assert setup.with_hook_piece(command) == command, command
+
+
+def test_our_part_with_quotes_is_not_put_inside_a_quoted_command():
+    command = 'bash -c "python3 ~/.claude/hooks/pulse-capture.py; notify"'
+    with hook_piece(WINDOWS_NEW):
+        assert setup.with_hook_piece(command) == command
+    with hook_piece("python3 ~/.pulse/hooks/pulse-capture.py --source claude-code"):
+        assert setup.with_hook_piece(command) == (
+            'bash -c "python3 ~/.pulse/hooks/pulse-capture.py --source claude-code; notify"')
+
+
+def test_uninstall_keeps_the_users_part_of_a_command():
+    for form in OUR_FORMS:
+        assert setup.without_hook_piece(form) == setup.without_hook_piece(f"{form} || true") == ""
+        for chain in CHAINS:
+            if not (chain.startswith("bash") and "'" in form):
+                assert setup.without_hook_piece(chain.replace("{}", form)) == chain.replace("{}", "true")
+    for command in NOT_OURS:
+        assert setup.without_hook_piece(command) == command
+
+
+def test_install_and_uninstall_with_a_chained_hook_and_a_wrapper():
+    with installation():
+        old = "python3 ~/.claude/hooks/pulse-capture.py"
+        wrapper = NOT_OURS[0]
+        write(setup.SETTINGS, json.dumps({"hooks": {
+            "Stop": [our_group(f"{old}; notify-send done")], "StopFailure": [our_group(wrapper)]}}))
+        install_hook()
+        assert commands("Stop") == [f"{setup.HOOK_PIECE}; notify-send done"]
+        assert commands("StopFailure") == [wrapper]
+        before = Path(setup.SETTINGS).read_bytes()
+        assert "no change" in install_hook()
+        assert Path(setup.SETTINGS).read_bytes() == before
+        out = uninstall()
+        assert commands("Stop") == ["true; notify-send done"]
+        assert commands("StopFailure") == [wrapper]
+        assert "Left a hook" in out and wrapper in out and "nothing to remove" not in out, out
+        before = Path(setup.SETTINGS).read_bytes()
+        assert "nothing to remove" in uninstall()
+        assert Path(setup.SETTINGS).read_bytes() == before
+
+
 def run_installer(home, *args, config_dir=None):
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONIOENCODING": "utf-8"}
     env.pop("CLAUDE_CONFIG_DIR", None)
