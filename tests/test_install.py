@@ -11,6 +11,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -355,28 +357,13 @@ def test_uninstall_unlinks_recall_without_following_symlink():
         assert (target / "SKILL.md").read_text(encoding="utf-8") == "keep this"
 
 
-def test_install_rules_skill_uses_absolute_script_path():
+def test_uninstall_removes_every_installed_skill():
     with installation():
-        with patch.object(sys, "argv", ["install.py", "rules"]), \
-                contextlib.redirect_stdout(io.StringIO()):
-            assert setup.main() == 0
-
-        dest = Path(setup.CLAUDE_DIR) / "skills" / "pulse-rules" / "SKILL.md"
-        assert dest.is_file()
-        content = dest.read_text(encoding="utf-8")
-        script = str(REPO / "skills" / "rules" / "rules.py").replace("\\", "/")
-        assert script in content, content
-        assert "name: pulse-rules" in content
-        assert "name: rules" not in content
-        assert "python3 skills/rules/rules.py" not in content
-
-
-def test_uninstall_removes_pulse_rules_skill():
-    with installation():
-        rules = Path(setup.CLAUDE_DIR) / "skills" / "pulse-rules"
-        write(rules / "SKILL.md", "synthetic rules skill")
-        uninstall()
-        assert not rules.exists()
+        skills = Path(setup.CLAUDE_DIR) / "skills"
+        for name in setup.SKILLS:
+            write(skills / f"pulse-{name}" / "SKILL.md", "synthetic skill")
+        out = uninstall()
+        assert list(skills.iterdir()) == [] and out.count("Removed") == len(setup.SKILLS), out
 
 
 def test_settings_keep_their_symlink_and_mode():
@@ -536,6 +523,29 @@ def test_claude_config_dir_is_where_skills_are_installed():
             dest = Path(home) / folder / "skills" / "pulse-recall" / "SKILL.md"
             assert dest.is_file() and folder in out, out
             assert [p.name for p in Path(home).iterdir()] == [folder]
+
+
+def test_installed_skills_work_from_another_folder():
+    with tempfile.TemporaryDirectory() as home:
+        run_installer(home, "notes", "--repo", "notes", "--create")
+        elsewhere = Path(home) / "elsewhere"
+        elsewhere.mkdir()
+        for name in ("recall", "rules", "brag", "wrapped", "timesheet", "standup"):
+            out = run_installer(home, name)
+            assert f"/pulse-{name}" in out, out
+            text = (Path(home) / ".claude" / "skills" / f"pulse-{name}" / "SKILL.md").read_text(encoding="utf-8")
+            assert f"name: pulse-{name}\n" in text, text
+            root = REPO.as_posix()
+            assert not re.search(r"(?<![\w./-])skills/", text), text
+            for path in re.findall(re.escape(root) + r"/skills/[\w./-]*\w", text):
+                assert Path(path).is_file(), path
+            commands = re.findall(r'(?:python3|"[^"]*") "[^"]*\.py"', text)
+            assert commands, text
+            for command in commands:
+                done = subprocess.run([shutil.which("bash") or "bash", "-c", f"{command} --help"], cwd=str(elsewhere),
+                                      env={**os.environ, "HOME": home, "USERPROFILE": home},
+                                      capture_output=True, text=True, encoding="utf-8")
+                assert done.returncode == 0 and "usage:" in done.stdout, (command, done.stderr)
 
 
 def test_uninstall_cleans_the_default_folder_and_claude_config_dir():

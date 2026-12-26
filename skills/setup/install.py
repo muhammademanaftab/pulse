@@ -4,7 +4,7 @@
   python3 skills/setup/install.py                         wire capture (default)
   python3 skills/setup/install.py notes --repo <path> --create   configure daily notes
   python3 skills/setup/install.py recall                  install the /pulse-recall skill
-  python3 skills/setup/install.py rules                   install the /pulse-rules skill
+  (the same with rules, brag, wrapped, timesheet or standup in place of recall)
   python3 skills/setup/install.py uninstall               remove the hooks and installed skills
 
 Pulse writes to Claude Code's own folder: CLAUDE_CONFIG_DIR when it is set, else ~/.claude.
@@ -40,6 +40,7 @@ HOOKS_DIR = os.path.join(PULSE_HOME, "hooks")
 HOOK_DEST = os.path.join(HOOKS_DIR, "pulse-capture.py")
 LEGACY_HOOK = os.path.join(DEFAULT_CLAUDE_DIR, "hooks", "pulse-capture.py")
 SETTINGS = os.path.join(CLAUDE_DIR, "settings.json")
+SKILLS = ("recall", "rules", "brag", "wrapped", "timesheet", "standup")
 STOP_FAILURE_SINCE = (2, 1, 78)
 if os.name == "nt":
     _exe = getattr(sys, "_base_executable", None) or sys.executable
@@ -401,32 +402,18 @@ def cmd_notes(args) -> int:
     return 0
 
 
-def cmd_recall() -> int:
-    script = os.path.join(REPO, "skills", "recall", "recall.py").replace("\\", "/")
+def cmd_skill(name: str) -> int:
+    root = REPO.replace("\\", "/")
     python = f'"{_py}"' if os.name == "nt" else "python3"
-    text = open(os.path.join(REPO, "skills", "recall", "SKILL.md"), encoding="utf-8").read()
-    text = text.replace("name: recall", "name: pulse-recall", 1).replace(
-        "python3 skills/recall/recall.py", f'{python} "{script}"')
-    dest = os.path.join(CLAUDE_DIR, "skills", "pulse-recall", "SKILL.md")
+    text = open(os.path.join(REPO, "skills", name, "SKILL.md"), encoding="utf-8").read()
+    text = text.replace(f"name: {name}", f"name: pulse-{name}", 1)
+    text = re.sub(r"python3 (skills/[\w./-]+\.py)", lambda m: f'{python} "{root}/{m.group(1)}"', text)
+    text = re.sub(r"(?<![\w./-])skills/[\w./-]*\w", lambda m: f"{root}/{m.group(0)}", text)
+    dest = os.path.join(CLAUDE_DIR, "skills", f"pulse-{name}", "SKILL.md")
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     with open(dest, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
-    print(f"   installed /pulse-recall at {dest}\n"
-          "   it runs the script in this clone, so re-run this if you move the repo")
-    return 0
-
-
-def cmd_rules() -> int:
-    script = os.path.join(REPO, "skills", "rules", "rules.py").replace("\\", "/")
-    python = f'"{_py}"' if os.name == "nt" else "python3"
-    text = open(os.path.join(REPO, "skills", "rules", "SKILL.md"), encoding="utf-8").read()
-    text = text.replace("name: rules", "name: pulse-rules", 1).replace(
-        "python3 skills/rules/rules.py", f'{python} "{script}"')
-    dest = os.path.join(CLAUDE_DIR, "skills", "pulse-rules", "SKILL.md")
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    with open(dest, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    print(f"   installed /pulse-rules at {dest}\n"
+    print(f"   installed /pulse-{name} at {dest}\n"
           "   it runs the script in this clone, so re-run this if you move the repo")
     return 0
 
@@ -458,8 +445,8 @@ def cmd_uninstall() -> int:
                 print(f"Removed {hook}")
         if os.path.isdir(HOOKS_DIR) and not os.listdir(HOOKS_DIR):
             os.rmdir(HOOKS_DIR)
-        for skill in [os.path.join(folder, "skills", name) for folder in claude_dirs
-                      for name in ("pulse-recall", "pulse-rules")]:
+        for skill in [os.path.join(folder, "skills", f"pulse-{name}") for folder in claude_dirs
+                      for name in SKILLS]:
             if os.path.lexists(skill):
                 if os.path.islink(skill) or os.path.isfile(skill):
                     os.unlink(skill)
@@ -484,16 +471,14 @@ def main() -> int:
     n.add_argument("--repo", required=True)
     n.add_argument("--create", action="store_true")
     n.add_argument("--timezone", default=None)
-    sub.add_parser("recall")
-    sub.add_parser("rules")
+    for name in SKILLS:
+        sub.add_parser(name)
     sub.add_parser("uninstall")
     args = p.parse_args()
     if args.cmd == "notes":
         return cmd_notes(args)
-    if args.cmd == "recall":
-        return cmd_recall()
-    if args.cmd == "rules":
-        return cmd_rules()
+    if args.cmd in SKILLS:
+        return cmd_skill(args.cmd)
     if args.cmd == "uninstall":
         return cmd_uninstall()
     return cmd_capture()
