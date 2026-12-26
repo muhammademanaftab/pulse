@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import time
 
 from test_digest import REPO, load
@@ -345,9 +346,92 @@ def test_leaves_public_values_ids_and_links():
         assert_untouched(text)
 
 
+ESCAPED_QUOTES = ('\\"', "\\'", '\\\\"', '\\\\\\"', "\\\\\\'", "\\" * 7 + '"')
+ESCAPED_NAMES = ("password", "DB_PASSWORD", "token", "api_key", "client_secret", "db-pass", "pass", "pwd",
+                 "credentials", "ENCRYPTION_KEY")
+
+
+def assert_hides(sample, value, times=1):
+    out = cap.redact(sample)
+    assert value not in out and out.count("[REDACTED:") == times, (sample, out)
+    assert re.sub(r"\[REDACTED:[a-z-]+\]", lambda m: value, out) == sample, (sample, out)
+    assert cap.redact(out) == out, out
+
+
+def test_keys_and_values_in_escaped_quotes():
+    value = "hunter2" * 3
+    assert_redacts_to('curl -d "{\\"password\\": \\"' + value + '\\"}" https://x.test',
+                      'curl -d "{\\"password\\": \\"[REDACTED:assignment]\\"}" https://x.test')
+    for q in ESCAPED_QUOTES:
+        for name in ESCAPED_NAMES:
+            for separator in (":", ": ", " : "):
+                key = q + name + q + separator
+                for before, after in (("{", "}"), ("{" + q + "user" + q + ": " + q + "bob" + q + ", ", ", " + q + "n" + q + ": 1}"),
+                                      ("{" + q + "token" + q + ": " + q + q + ", ", "}"),
+                                      ("{" + q + "pwd" + q + ":" + q + q + ",", "}")):
+                    assert_hides(before + key + q + value + q + after, value)
+                for other in ESCAPED_NAMES:
+                    second = "," + q + other + q + separator + q + value + q
+                    assert_hides("{" + key + q + value + q + second + "}", value, 2)
+                    assert_hides("{" + key + q + q + second + "}", value)
+            for opening in ("=", ": ", " = "):
+                assert_hides("run \"" + name + opening + q + value + q + " next\"", value)
+
+
+def test_values_with_spaces_in_escaped_quotes():
+    for phrase in ("correct horse " + "battery staple", "it" + "'s my secret phrase"):
+        for q in ('\\"', '\\\\"', '\\\\\\"'):
+            for name in ("password", "api_key", "token"):
+                assert_hides("{" + q + name + q + ": " + q + phrase + q + ", " + q + "n" + q + ": 1}", phrase)
+
+
+def test_secrets_in_dumped_and_repr_tool_inputs():
+    value = "hunter2" * 3
+    body = {"token": "", "password": value, "note": "it's", "api_key": value}
+    inner = json.dumps({"body": json.dumps(body)})
+    for text in (json.dumps(body), inner, json.dumps(inner), repr({"command": inner + "'"}), repr(repr(body)),
+                 json.dumps({"command": repr(body)}), json.dumps({"input": json.dumps(body, indent=2)})):
+        assert_hides(text, value, 2)
+
+
+def test_an_empty_value_before_an_escaped_key_on_the_next_line():
+    value = "hunter2" * 3
+    for q in ESCAPED_QUOTES:
+        for newline in ("\n", "\n  ", "\\n", "\\n  "):
+            for name in ("access_key", "DB_PASSWORD"):
+                assert_hides("password:" + newline + q + name + q + ": " + q + value + q, value)
+
+
+def test_leaves_code_that_prints_json_or_builds_regexes():
+    for text in (
+        'printf("{\\"password\\": \\"%s\\", \\"token\\": \\"%s\\"}", password, token);',
+        'String s = "{\\"password\\": \\"" + user.getPassword() + "\\"}";',
+        'String s = "{\\"password\\":\\"" + password123 + "\\", \\"token\\":\\"" + accessToken + "\\"}";',
+        'print(f"{{\\"password\\": \\"{password}\\"}}")',
+        'print(f"token=\\"{self.access_token}\\"")',
+        'puts "{\\"password\\": \\"#{user.password}\\"}"',
+        'let s = "{\\"password\\": \\"\\(user.password)\\"}"',
+        'curl -d "{\\"password\\": \\"$DB_PASSWORD\\", \\"token\\": \\"${API_TOKEN}\\"}" https://x.test',
+        'curl -d "{\\"password\\": \\"$(cat secret.txt)\\"}" https://x.test',
+        'curl -d "{\\"password\\": \\"<your-password>\\"}" https://x.test',
+        'console.log("{\\"password\\": null, \\"token\\": undefined, \\"pwd\\": true}")',
+        're.compile("\\"password\\":\\\\s*\\"([^\\"]+)\\"")',
+        're.compile("token=[\\"\']([A-Za-z0-9_-]{20,})[\\"\']")',
+        're.compile("\\"api_key\\": \\"([A-Za-z0-9_-]+)\\"")',
+        're.compile("\\"api_key\\": \\"[A-Za-z0-9_-]{20,}\\"")',
+        json.dumps({"password": "seven77"}).replace('"', '\\"'),
+        json.dumps("body = '{\"password\": \"' + load_password() + '\"}'"),
+        'assert "\\"password\\": \\"\\"" in body and "\\"username\\"" in body',
+        '{\\"password\\": \\"\\", \\"username\\": \\"administrator\\"}',
+    ):
+        assert_untouched(text)
+
+
 def test_large_hostile_input_does_not_stall_the_hook():
     for unit in ("-eyJ" + "a" * 11, "\\neyJ" + "a" * 11 + ".", "password:\n", "password=\\n", "\n", "a1B2",
-                 "curl -u a:", "mysql -p ", "cookie: ", "prod:a|", "private_key: "):
+                 "curl -u a:", "mysql -p ", "cookie: ", "prod:a|", "private_key: ",
+                 "\\", '\\"', '\\\\\\"', "\\" * 50 + '"', 'password\\": \\"', 'token\\":\\"\\",', 'pwd=' + "\\" * 30,
+                 'pass\\":\\n\\"', 'api_key: \\"a b '):
         start = time.process_time()
         cap.redact("password:" + unit * (200_000 // len(unit)))
         took = time.process_time() - start

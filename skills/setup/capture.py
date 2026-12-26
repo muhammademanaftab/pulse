@@ -87,20 +87,25 @@ AUTO_INJECTED_PREFIXES = (
 START = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))"
 END = r"(?![A-Za-z0-9])"
 HAS_UPPERCASE = r"(?=[A-Za-z0-9_-]{0,30}[A-Z])"
+ESCAPED_QUOTE = r"\\{1,7}['\"]"
+QUOTE = r"\\{0,7}['\"]"
 SECRET_NAME = (
     r"(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|token|passwd|password|passphrase"
-    r"|_pass|_pwd|-(?:pass|pwd)(?!:\s+[^\s'\"]))")
+    r"|_pass|_pwd|-(?:pass|pwd)(?!:\s+(?!" + QUOTE + r")\S))")
 SECRET_KEY_NAME = (
     r"(?:secret[_-]?key[_-]?base|encryption[_-]?key|private[_-]?key"
     r"|service[_-]?role[_-]?key|deploy[_-]?key)")
 BLANKS = r"(?:\s|\\[nrt])*"
 NEXT_LINE_IS_A_KEY = (
     r"[ \t]*(?:[\r\n]|\\[nr])" + BLANKS +
-    r"['\"#]?(?:[\w.-]+['\"]?\s*:\s|(?-i:[A-Z0-9_]+|[a-z0-9_.-]+)\s*=(?!=))")
+    r"(?:#|" + QUOTE + r")?(?:[\w.-]+(?:" + QUOTE + r")?\s*:\s|(?-i:[A-Z0-9_]+|[a-z0-9_.-]+)\s*=(?!=))")
 SEPARATOR = r"\s*[=:](?!" + NEXT_LINE_IS_A_KEY + r")" + BLANKS
 NOT_A_LOOKUP = (
-    r"(?!['\"]?(?:process\.env|os\.[a-z]|\$\{?[A-Za-z_]|undefined\b|null\b|None\b|\[REDACTED:))")
-UNQUOTED_VALUE = r"(?:(?!\\[nrt]|(?:" + SECRET_NAME + r"|" + SECRET_KEY_NAME + r")\b['\"]?\s*[=:])[^\s'\"]){8,}"
+    r"(?!(?:" + QUOTE + r")?(?:process\.env|os\.[a-z]|\$\{?[A-Za-z_]|undefined\b|null\b|None\b|\[REDACTED:)"
+    r"|" + ESCAPED_QUOTE + r"(?:[$#]?\{[A-Za-z_]|\$\(|\\{1,7}\(|\(?\[|\(\?|<[A-Za-z]|['\"]))")
+UNQUOTED_VALUE = (
+    r"(?:(?!\\[nrt]|" + ESCAPED_QUOTE + r"|(?:" + SECRET_NAME + r"|" + SECRET_KEY_NAME + r")\b(?:" + QUOTE +
+    r")?\s*[=:])[^\s'\"]){8,}")
 KEY_VALUE_CHAR = r"[^\s'\"`\\,;$(){}\[\]<>|]"
 NOT_A_PATH_OR_CALL = (
     r"(?=" + KEY_VALUE_CHAR + r"{0,63}[0-9])"
@@ -152,21 +157,22 @@ REDACT_PATTERNS = (
         r"|sntry[a-z]_[A-Za-z0-9+/=_]{40,}"
         r"|re_" + HAS_UPPERCASE + r"[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}(?![A-Za-z0-9_]))")),
     ("assignment", re.compile(
-        r"(" + SECRET_NAME + r"\b['\"]?" + SEPARATOR + NOT_A_LOOKUP +
-        r"['\"]?)(?:(?=[^\s)\]},;+])(?:(?<=\")[^\"\r\n]{8,200}(?=\")|(?<=')[^'\r\n]{8,200}(?='))"
+        r"(" + SECRET_NAME + r"\b(?:" + QUOTE + r")?" + SEPARATOR + NOT_A_LOOKUP +
+        r"(?:" + QUOTE + r")?)(?:(?=[^\s)\]},;+])(?:(?<=\")[^\"\r\n]{8,200}?(?<!\\)(?=\\{0,7}\")"
+        r"|(?<=')[^'\r\n]{8,200}?(?<!\\)(?=\\{0,7}'))"
         r"|" + UNQUOTED_VALUE + r")", re.I)),
     ("assignment", re.compile(
         r"(" + SECRET_KEY_NAME.upper()
-        + r"\b(?:=(?:\\?['\"])?|(?:\\?['\"])?\s*[=:]\s*\\?['\"]))"
+        + r"\b(?:=(?:" + QUOTE + r")?|(?:" + QUOTE + r")?\s*[=:]\s*" + QUOTE + r"))"
         + NOT_A_PATH_OR_CALL + KEY_VALUE_CHAR + r"{8,}(?<![.:!?])")),
     ("assignment", re.compile(
-        r"(" + SECRET_KEY_NAME + r"\b(?:\\?['\"])?" + SEPARATOR +
-        r"(?:\\?['\"]|(?!(?-i:[a-z]+[_-][a-z0-9_-]+)(?![\w-]))(?=[A-Za-z0-9+/=_-]{24})))"
+        r"(" + SECRET_KEY_NAME + r"\b(?:" + QUOTE + r")?" + SEPARATOR +
+        r"(?:" + QUOTE + r"|(?!(?-i:[a-z]+[_-][a-z0-9_-]+)(?![\w-]))(?=[A-Za-z0-9+/=_-]{24})))"
         + NOT_A_PATH_OR_CALL + KEY_VALUE_CHAR + r"{16,}(?<![.:!?])", re.I)),
     ("password", re.compile(
-        r"(" + START + r"(?:pass|pwd|credentials?)(?:[_-][A-Za-z0-9_]{1,40})?['\"]?" + SEPARATOR + NOT_A_LOOKUP +
-        r"(?!['\"]?(?:[~.]{0,2}/|[A-Za-z]:[\\/]|[0-9]+\.[0-9]))"
-        r"['\"]?)(?=[^\s'\"]{0,63}[0-9])" + UNQUOTED_VALUE, re.I)),
+        r"(" + START + r"(?:pass|pwd|credentials?)(?:[_-][A-Za-z0-9_]{1,40})?(?:" + QUOTE + r")?" + SEPARATOR + NOT_A_LOOKUP +
+        r"(?!(?:" + QUOTE + r")?(?:[~.]{0,2}/|[A-Za-z]:[\\/]|[0-9]+\.[0-9]))"
+        r"(?:" + QUOTE + r")?)(?=[^\s'\"]{0,63}[0-9])" + UNQUOTED_VALUE, re.I)),
     ("cli-password", re.compile(
         r"(" + START + r"(?:mysql|mariadb)[^\n]{0,200}?\s-p['\"]?)(?!\[REDACTED:)[^\s'\"]{8,}")),
     ("cli-password", re.compile(
