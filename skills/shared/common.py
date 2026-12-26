@@ -39,6 +39,7 @@ DAY = rf"(?:{'|'.join(MONTHS)}|[A-Z][a-z]{{2}}) \d{{1,2}}"
 LOOP_TAG_RE = re.compile(
     rf"\s*\((?P<project>(?:[^()]|\([^()]*\))*?),\s*since (?P<since>{DAY})"
     r"(?P<progress>(?:[^()]|\([^()]*\))*)\)\s*$")
+CLOSED_ON_RE = re.compile(rf",\s*(done|dropped) {DAY}\b")
 CLOSED_AS_RE = re.compile(r",\s*(done|dropped)\b")
 
 
@@ -301,7 +302,8 @@ def read_loop(line: str) -> dict | None:
     if not task:
         return None
     tag = LOOP_TAG_RE.search(line)
-    closed = CLOSED_AS_RE.search(tag.group("progress")) if tag else None
+    progress = tag.group("progress") if tag else ""
+    closed = CLOSED_ON_RE.search(progress) or CLOSED_AS_RE.search(progress)
     return {"line": line, "text": loop_text(line),
             "project": tag.group("project").strip() if tag else None,
             "since": short_day(tag.group("since")) if tag else None,

@@ -943,7 +943,10 @@ def test_loop_state_tells_done_from_dropped():
         (" ", "", "open"), (" ", "; dropped the first plan", "open"),
         ("x", "", "done"), ("X", ", done Jun 5", "done"), ("x", "; dropped the cache, done Jun 5", "done"),
         ("x", ", dropped Jun 5: stale", "dropped"), ("x", ", dropped Jun 5: replaced, done by Sam", "dropped"),
-        ("x", "; retried Jun 3 (failed), dropped June 5: not needed", "dropped")):
+        ("x", "; retried Jun 3 (failed), dropped June 5: not needed", "dropped"),
+        ("x", "; retried, done with half, dropped Jun 2: replaced", "dropped"),
+        ("x", "; retried, dropped the cache, done Jun 5", "done"),
+        ("x", ", dropped: not needed", "dropped")):
         line = f"- [{mark}] Load test. (Alerts, since Jun 2{progress})"
         assert common.read_loop(line)["state"] == state, line
     assert common.read_loop("- [x] Load test, dropped")["state"] == "done"
