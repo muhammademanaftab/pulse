@@ -95,8 +95,8 @@ this SKILL file.
    `skills/shared/humanizer.md` checklist to every line you wrote. Rewrite in place so
    the note reads like a person wrote it. Strip the tells it lists (em dashes, AI
    vocabulary, rule-of-three filler, negative parallelisms, inline-header lists,
-   vague attributions). Locally you may invoke the `humanizer` Skill directly; the
-   vendored copy is the fallback for cloud routines. **Hard constraints:** keep
+   vague attributions).
+   **Hard constraints:** keep
    every real file name, path, count, and project label exactly (rewrite phrasing
    only, never drop or invent a fact); keep it terse and plain.
 
