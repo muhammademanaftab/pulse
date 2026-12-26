@@ -553,7 +553,7 @@ def fake_backend(updates=False, rows=None, status=200, answer=None):
 
 def test_a_backend_that_updates_turns_is_recognised_on_every_run():
     rows = {}
-    for updates in (False, False, True, True):
+    for updates in (False, False, True, True, False, True):
         with fake_backend(updates, rows) as url:
             assert setup.updates_turns(url, "fake-token") is updates, rows
     probe, = rows.values()

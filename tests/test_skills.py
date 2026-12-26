@@ -4,8 +4,7 @@ import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-RUNBOOKS = [p for folder in ("skills", "routines") for p in sorted((REPO / folder).rglob("*.md"))
-            if p.parent.name != "setup"]
+RUNBOOKS = [p for folder in ("skills", "routines") for p in sorted((REPO / folder).rglob("*.md"))]
 
 
 def test_no_fixed_temporary_file_names():

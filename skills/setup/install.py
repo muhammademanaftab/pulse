@@ -156,17 +156,21 @@ def ingest(url: str, token: str, probe: dict) -> str:
 
 
 def updates_turns(url: str, token: str) -> bool:
-    """Send one turn twice, the second time longer, and see which text the backend kept."""
-    event_id, longer = "pulse-install-updates-turns", "the longer response"
-    try:
-        for response in ("x", longer):
-            ingest(url, token, {"message": "pulse install probe", "event_id": event_id,
-                                "timestamp": "1970-01-01T00:00:01Z", "response": response})
+    """Send a longer version of a turn the backend already has, and see if it keeps it."""
+    event_id = "pulse-install-updates-turns"
+
+    def send(response: str) -> str:
+        ingest(url, token, {"message": "pulse install probe", "event_id": event_id,
+                            "timestamp": "1970-01-01T00:00:01Z", "response": response})
         req = Request(url.rstrip("/") + "/all?startTs=1&endTs=2000",
                       headers={"Authorization": f"Bearer {token}"})
         with urlopen(req, timeout=15) as resp:
             rows = json.loads(resp.read().decode())["rows"]
-        return [row["response"] for row in rows if row["eventId"] == event_id] == [longer]
+        return next(row["response"] for row in rows if row["eventId"] == event_id)
+
+    try:
+        longer = send("x") + "x"
+        return send(longer) == longer
     except Exception:
         return False
 
