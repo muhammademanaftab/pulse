@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import contextlib
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import io
 import json
@@ -16,7 +18,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 REPO = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("install", REPO / "skills" / "setup" / "install.py")
@@ -503,6 +507,92 @@ def test_install_and_uninstall_with_a_chained_hook_and_a_wrapper():
         before = Path(setup.SETTINGS).read_bytes()
         assert "nothing to remove" in uninstall()
         assert Path(setup.SETTINGS).read_bytes() == before
+
+
+@contextlib.contextmanager
+def fake_backend(updates=False, rows=None, status=200, answer=None):
+    """A local /ingest and /all that keeps rows like the released backend or a newer one."""
+    rows = {} if rows is None else rows
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, body):
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(answer if answer is not None else json.dumps(body).encode())
+
+        def do_POST(self):
+            assert self.path == "/ingest" and self.headers["Authorization"] == "Bearer fake-token"
+            sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            stamp = datetime.fromisoformat(sent.get("timestamp", "2026-06-02T00:00:00Z").replace("Z", "+00:00"))
+            old = rows.get(sent["event_id"])
+            if old is None:
+                rows[sent["event_id"]] = {"_id": str(len(rows)), "eventId": sent["event_id"],
+                                          "ts": stamp.timestamp() * 1000, "project": sent["project"],
+                                          "sessionId": sent["sessionId"], "response": sent.get("response", "")}
+            elif updates and len(sent["response"]) > len(old["response"]):
+                old["response"] = sent["response"]
+            self.reply({"ok": True, "id": "1"})
+
+        def do_GET(self):
+            query = parse_qs(urlparse(self.path).query)
+            start, end = int(query["startTs"][0]), int(query["endTs"][0])
+            assert self.path.startswith("/all?")
+            self.reply({"rows": [row for row in rows.values() if start <= row["ts"] < end]})
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_backend_that_updates_turns_is_recognised_on_every_run():
+    rows = {}
+    for updates in (False, False, True, True):
+        with fake_backend(updates, rows) as url:
+            assert setup.updates_turns(url, "fake-token") is updates, rows
+    probe, = rows.values()
+    assert probe["ts"] == 1000 and probe["project"] == "pulse-install"
+    assert probe["sessionId"] == "install-verify"
+
+
+def test_a_backend_that_gives_no_clear_answer_does_not_count_as_updating_turns():
+    for reply in ({"status": 401}, {"status": 500}, {"answer": b"<html>"}, {"answer": b"[]"},
+                  {"answer": b"null"}, {"answer": b'{"rows": [1]}'}, {"answer": b'{"rows": null}'},
+                  {"answer": b"\xff"}):
+        with fake_backend(updates=True, **reply) as url:
+            assert setup.updates_turns(url, "fake-token") is False, reply
+    assert setup.updates_turns(url, "fake-token") is False
+    assert setup.updates_turns("not a url", "fake-token") is False
+
+
+def test_env_says_whether_the_backend_updates_turns():
+    creds = "CONVEX_URL=https://a.convex.site\nCONVEX_TOKEN=fake-token\n"
+    with installation():
+        for updates, content in ((True, creds + "CONVEX_UPDATES_TURNS=1\n"), (False, creds)):
+            for expected in ("Wrote credentials", "already current"):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    setup.write_env("https://a.convex.site", "fake-token", updates)
+                assert expected in out.getvalue(), out.getvalue()
+                assert Path(setup.ENV_FILE).read_text(encoding="utf-8") == content
+
+
+def test_capture_setup_checks_the_backend_before_writing_env():
+    for updates, line in ((True, "stays one row"), (False, "README")):
+        with installation(), fake_backend(updates) as url, \
+                patch.multiple(setup, check_prereqs=lambda: None, ensure_backend_deps=lambda: None,
+                               deployment_ready=lambda: True, resolve_token=lambda: "fake-token",
+                               resolve_site_url=lambda: url), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            assert setup.cmd_capture() == 0
+            env = Path(setup.ENV_FILE).read_text(encoding="utf-8")
+            assert ("CONVEX_UPDATES_TURNS=1\n" in env) is updates, env
+            assert line in out.getvalue(), out.getvalue()
 
 
 def run_installer(home, *args, config_dir=None):

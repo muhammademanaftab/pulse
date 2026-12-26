@@ -145,9 +145,37 @@ def resolve_site_url() -> str:
     die("could not determine the .convex.site URL (run `npx convex run setup:siteUrl`)")
 
 
-def write_env(url: str, token: str) -> None:
+def ingest(url: str, token: str, probe: dict) -> str:
+    payload = json.dumps({"project": "pulse-install", "projectPath": "/",
+                          "sessionId": "install-verify", **probe}).encode()
+    req = Request(url.rstrip("/") + "/ingest", data=payload, method="POST",
+                  headers={"Content-Type": "application/json",
+                           "Authorization": f"Bearer {token}"})
+    with urlopen(req, timeout=15) as resp:
+        return resp.read().decode()
+
+
+def updates_turns(url: str, token: str) -> bool:
+    """Send one turn twice, the second time longer, and see which text the backend kept."""
+    event_id, longer = "pulse-install-updates-turns", "the longer response"
+    try:
+        for response in ("x", longer):
+            ingest(url, token, {"message": "pulse install probe", "event_id": event_id,
+                                "timestamp": "1970-01-01T00:00:01Z", "response": response})
+        req = Request(url.rstrip("/") + "/all?startTs=1&endTs=2000",
+                      headers={"Authorization": f"Bearer {token}"})
+        with urlopen(req, timeout=15) as resp:
+            rows = json.loads(resp.read().decode())["rows"]
+        return [row["response"] for row in rows if row["eventId"] == event_id] == [longer]
+    except Exception:
+        return False
+
+
+def write_env(url: str, token: str, updates: bool) -> None:
     os.makedirs(PULSE_HOME, exist_ok=True)
     content = f"CONVEX_URL={url}\nCONVEX_TOKEN={token}\n"
+    if updates:
+        content += "CONVEX_UPDATES_TURNS=1\n"
     if os.path.isfile(ENV_FILE) and open(ENV_FILE, encoding="utf-8").read() == content:
         os.chmod(ENV_FILE, 0o600)
         print(f"4. Credentials already current at {ENV_FILE}")
@@ -293,16 +321,9 @@ def install_hook() -> None:
 
 def verify(url: str, token: str) -> None:
     print("6. Verifying with a probe record...")
-    payload = json.dumps({"message": "pulse install verification probe",
-                          "event_id": "pulse-install-verify",
-                          "project": "pulse-install", "projectPath": "/",
-                          "sessionId": "install-verify"}).encode()
-    req = Request(url.rstrip("/") + "/ingest", data=payload, method="POST",
-                  headers={"Content-Type": "application/json",
-                           "Authorization": f"Bearer {token}"})
     try:
-        with urlopen(req, timeout=15) as resp:
-            body = resp.read().decode()
+        body = ingest(url, token, {"message": "pulse install verification probe",
+                                   "event_id": "pulse-install-verify"})
         if '"ok":true' in body.replace(" ", ""):
             print("   ok: a record reached your Convex deployment")
         else:
@@ -322,7 +343,11 @@ def cmd_capture() -> int:
         return 0
     token = resolve_token()
     url = resolve_site_url()
-    write_env(url, token)
+    updates = updates_turns(url, token)
+    write_env(url, token, updates)
+    print("   ok: a turn that continues stays one row in your database" if updates else
+          "   could not confirm that your backend updates a turn that continues, so capture works "
+          "as before; see Upgrade in README.md to update the backend")
     install_hook()
     verify(url, token)
     print("\nDone. Capture is live: every Claude Code turn now records to your Convex.\n"
