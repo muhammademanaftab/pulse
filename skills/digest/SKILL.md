@@ -215,7 +215,9 @@ SKILL file.
 
 ## Rules
 
-- The daily note is derived: always safe to regenerate from the rows.
+- The daily note is derived: safe to regenerate while the backend still has all of
+  the day's rows. Once the day started 30 or more days ago some may be deleted, so
+  `fetch` refuses to rebuild a note that already exists. Report that and stop.
 - Truth lives in the `response`, never claim what you cannot verify there.
 - Plain English, no em dashes, no AI vocabulary (the humanizer pass enforces this).
 - Every note ships through the humanizer pass (step 5b). A note that reads like AI
