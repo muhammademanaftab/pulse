@@ -1468,6 +1468,9 @@ def test_added_message_lands_in_its_own_turn():
     assert (turn["prompt"], turn["response"]) == ("one", "working\n\nanswer one"), turn
     turn, _ = lagging_turn([typed("one", "p1"), said("started"), typed(NOTIFICATION, "p2")], "finished", prompt_id="p2")
     assert (turn["prompt"], turn["response"]) == ("one", "started\n\nfinished"), turn
+    turn, _ = lagging_turn([typed("one", "p1"), typed(NOTIFICATION, "p2"), said("half"), typed("two", "p3")],
+                           "finished", prompt_id="p2")
+    assert (turn["prompt"], turn["response"]) == ("one", "half\n\nfinished"), turn
 
 
 def test_api_error_the_transcript_does_not_hold_yet_is_stored():

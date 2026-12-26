@@ -480,7 +480,8 @@ def extract_turn(parsed: list[dict], prompt_id: str | None = None
         return None, None, None, None
     matching = [n for n, (i, _) in enumerate(prompts)
                 if prompt_id and parsed[i].get("promptId") == prompt_id]
-    current = matching[-1] if matching else len(prompts) - 1
+    named = next((i for i, entry in enumerate(parsed) if prompt_id and entry.get("promptId") == prompt_id), len(parsed))
+    current = matching[-1] if matching else max(sum(i < named for i, _ in prompts) - 1, 0)
     start, typed = prompts[current]
     if current + 1 < len(prompts):
         parsed = parsed[:prompts[current + 1][0]]
