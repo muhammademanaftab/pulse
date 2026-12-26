@@ -20,6 +20,9 @@ your Convex deployment:
   git user name, session id, timestamp, model, and the tool the turn came from
   (`claude-code`)
 
+A turn that goes on after it ended is captured again. Your deployment then keeps the
+longer version or, with an older backend, both.
+
 ## How it is protected
 
 - **Redaction.** Before anything leaves your machine, capture scrubs common secret
@@ -57,7 +60,7 @@ your Convex deployment:
   and is written `0600` (owner read/write only). Captured data under `~/.pulse/`
   and any `.env` or `*.jsonl` are gitignored and must never be committed.
 - **Unsent turns on disk.** Each turn is saved to `~/.pulse/outbox/` just before it is
-  sent and deleted once your deployment has answered that it stored it. If the send
+  sent (a longer version of the same turn as its own file) and deleted once your deployment has answered that it stored it. If the send
   fails, the file stays and a later turn retries it. The file holds exactly what would
   be sent: the fields listed above, with the prompt and response already redacted and
   truncated. It is not encrypted. The folder is `0700` and its files `0600` (owner only;

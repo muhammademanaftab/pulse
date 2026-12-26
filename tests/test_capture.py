@@ -46,6 +46,10 @@ def write_transcript(entries: list[dict]) -> str:
     return path
 
 
+def from_transcript(path, *prompt_id):
+    return cap.extract_turn(cap.read_transcript(path), *prompt_id)[:3]
+
+
 def user(text) -> dict:
     return {"type": "user", "message": {"content": text}}
 
@@ -61,7 +65,7 @@ def test_extracts_last_prompt_and_response():
         user("second prompt"),
         assistant([{"type": "text", "text": "second answer"}]),
     ])
-    prompt, response, model = cap.extract_from_transcript(path)
+    prompt, response, model = from_transcript(path)
     os.unlink(path)
     assert prompt == "second prompt", prompt
     assert "second answer" in response, response
@@ -74,7 +78,7 @@ def test_skips_auto_injected_prompts():
         assistant([{"type": "text", "text": "answer"}]),
         user("<system-reminder>background context</system-reminder>"),
     ])
-    prompt, _, _ = cap.extract_from_transcript(path)
+    prompt, _, _ = from_transcript(path)
     os.unlink(path)
     assert prompt == "real question", prompt
 
@@ -89,7 +93,7 @@ def test_tool_use_filtering():
              "input": {"file_path": "/x.py", "old_string": "a", "new_string": "b"}},
         ]),
     ])
-    _, response, _ = cap.extract_from_transcript(path)
+    _, response, _ = from_transcript(path)
     os.unlink(path)
     assert "command: ls -la" in response, response
     assert "file_path: /x.py" in response, response
@@ -105,7 +109,7 @@ def test_thinking_captured():
             {"type": "text", "text": "the answer"},
         ]),
     ])
-    _, response, _ = cap.extract_from_transcript(path)
+    _, response, _ = from_transcript(path)
     os.unlink(path)
     assert "<thinking>" in response and "let me reason" in response, response
 
@@ -133,7 +137,7 @@ NOTIFICATION = "<task-notification>\n<task-id>t1</task-id>\n</task-notification>
 def extract(entries, *prompt_id):
     path = write_transcript(entries)
     try:
-        return cap.extract_from_transcript(path, *prompt_id)
+        return from_transcript(path, *prompt_id)
     finally:
         os.unlink(path)
 
@@ -291,7 +295,7 @@ def test_non_ascii_transcript_on_non_utf8_locale():
 
     cap.open = cp1252_default_open
     try:
-        prompt, response, _ = cap.extract_from_transcript(path)
+        prompt, response, _ = from_transcript(path)
     finally:
         del cap.open
         os.unlink(path)
@@ -301,7 +305,7 @@ def test_non_ascii_transcript_on_non_utf8_locale():
 
 def test_empty_transcript():
     path = write_transcript([])
-    result = cap.extract_from_transcript(path)
+    result = from_transcript(path)
     os.unlink(path)
     assert result == (None, None, None), result
 
@@ -573,7 +577,7 @@ def test_skill_turn_records_the_command_not_the_skill_body():
          "message": {"content": [{"type": "text", "text": "Base directory for this skill: /x\nSKILL BODY"}]}},
         assistant([{"type": "text", "text": "reviewing"}]),
     ])
-    prompt, response, _ = cap.extract_from_transcript(path)
+    prompt, response, _ = from_transcript(path)
     os.unlink(path)
     assert prompt == "/review the login bug", prompt
     assert "reviewing" in response and "earlier answer" not in response, response
@@ -586,7 +590,7 @@ def test_compact_summary_is_not_a_prompt():
         {"type": "user", "isCompactSummary": True,
          "message": {"content": "This session is being continued from a previous conversation"}},
     ])
-    prompt, _, _ = cap.extract_from_transcript(path)
+    prompt, _, _ = from_transcript(path)
     os.unlink(path)
     assert prompt == "real question", prompt
 
@@ -598,7 +602,7 @@ def test_local_command_without_a_response_is_skipped():
         user("<command-name>/cost</command-name>"),
         user("<local-command-stdout>$0.12</local-command-stdout>"),
     ])
-    result = cap.extract_from_transcript(path)
+    result = from_transcript(path)
     os.unlink(path)
     assert result == (None, None, None), result
 
@@ -613,7 +617,7 @@ def test_nested_edit_payloads_are_dropped():
              "input": {"notebook_path": "/n.ipynb", "new_source": "NBSRC"}},
         ]),
     ])
-    _, response, _ = cap.extract_from_transcript(path)
+    _, response, _ = from_transcript(path)
     os.unlink(path)
     assert "file_path: /c.py" in response and "notebook_path: /n.ipynb" in response, response
     assert not any(leak in response for leak in ("OLDM", "NEWM", "NBSRC")), response
@@ -628,7 +632,7 @@ def test_load_env_refuses_http():
     cap.ENV_FILE = env_path
     cap.LOG_FILE = os.path.join(env_dir, "capture.log")
     try:
-        assert cap.load_env() == (None, None)
+        assert cap.load_env() == (None, None, False)
     finally:
         cap.ENV_FILE, cap.LOG_FILE = old_env, old_log
 
@@ -738,10 +742,10 @@ def test_ignored_turn_never_reads_transcript_or_sends_event():
             f.write(root + "\n")
         hook = {"cwd": root, "session_id": "not-for-log", "transcript_path": "not-for-log.jsonl"}
         with patch.object(cap, "IGNORE_FILE", ignore), \
-                patch.object(cap, "load_env", return_value=("https://example.invalid", "fake")), \
+                patch.object(cap, "load_env", return_value=("https://example.invalid", "fake", False)), \
                 patch.object(cap, "sys", SimpleNamespace(stdin=SimpleNamespace(
                     buffer=io.BytesIO(json.dumps(hook).encode("utf-8"))))), \
-                patch.object(cap, "extract_from_transcript") as extract, \
+                patch.object(cap, "read_transcript") as extract, \
                 patch.object(cap, "post_event") as post, \
                 patch.object(cap, "get_git_info") as git, patch.object(cap, "log") as logged:
             cap.main()
@@ -759,7 +763,7 @@ def test_unlisted_turn_still_captures():
             f.write(json.dumps(assistant([{"type": "text", "text": "synthetic reply"}])) + "\n")
         hook = {"cwd": root, "session_id": "fake-session", "transcript_path": transcript}
         with patch.object(cap, "IGNORE_FILE", os.path.join(root, "missing-ignore")), \
-                patch.object(cap, "load_env", return_value=("https://example.invalid", "fake")), \
+                patch.object(cap, "load_env", return_value=("https://example.invalid", "fake", False)), \
                 patch.object(cap, "sys", SimpleNamespace(stdin=SimpleNamespace(
                     buffer=io.BytesIO(json.dumps(hook).encode("utf-8"))))), \
                 patch.object(cap, "get_git_info", return_value=("project", "user")), \
@@ -863,7 +867,7 @@ def test_hook_run_as_a_process_reads_its_source_and_stays_silent():
 
 
 def run_main(hook: dict, argv=None):
-    with patch.object(cap, "load_env", return_value=("https://example.invalid", "fake")), \
+    with patch.object(cap, "load_env", return_value=("https://example.invalid", "fake", False)), \
             patch.object(cap, "sys", SimpleNamespace(stdin=SimpleNamespace(
                 buffer=io.BytesIO(json.dumps(hook).encode("utf-8"))))), \
             patch.object(cap, "get_git_info", return_value=("project", "user")), \
@@ -945,12 +949,13 @@ OFFLINE = URLError(ConnectionRefusedError("connection refused"))
 
 
 @contextlib.contextmanager
-def pulse_home(server):
+def pulse_home(server, updates_turns=False):
     with tempfile.TemporaryDirectory() as root:
         with patch.object(cap, "OUTBOX_DIR", os.path.join(root, "outbox")), \
                 patch.object(cap, "LOG_FILE", os.path.join(root, "capture.log")), \
                 patch.object(cap, "IGNORE_FILE", os.path.join(root, "ignore")), \
-                patch.object(cap, "load_env", return_value=("https://example.invalid", "fake-ingest-token")), \
+                patch.object(cap, "load_env",
+                             return_value=("https://example.invalid", "fake-ingest-token", updates_turns)), \
                 patch.object(cap, "get_git_info", return_value=("project", "user")), \
                 patch.object(cap, "urlopen", server):
             yield root
@@ -978,7 +983,7 @@ def queue_files(*names, project_path="/work/app"):
 
 
 def outbox() -> list[str]:
-    return [os.path.basename(path)[:-len(".json")] for _, path, _ in cap.outbox_files()]
+    return [os.path.basename(path).split(".")[0] for _, path, _ in cap.outbox_files()]
 
 
 def read_log() -> str:
@@ -991,7 +996,7 @@ def test_failed_post_keeps_the_redacted_turn_and_the_next_one_resends_it():
     with pulse_home(server) as root:
         lost = run_turn(root, "deploy with " + FAKE_SECRET, "used " + FAKE_SECRET + " x" * cap.MAX_FIELD_CHARS)
         assert outbox() == [lost], outbox()
-        with open(os.path.join(cap.OUTBOX_DIR, lost + ".json"), encoding="utf-8") as f:
+        with open(cap.outbox_files()[0][1], encoding="utf-8") as f:
             stored = f.read()
         assert FAKE_SECRET not in stored and "[REDACTED:token]" in stored
         assert set(json.loads(stored)) == EVENT_FIELDS
@@ -1026,7 +1031,7 @@ def test_outbox_files_are_private_and_moved_into_place():
         if os.name != "nt":
             assert moves[0][1] == 0o600, moves
             assert stat.S_IMODE(os.stat(cap.OUTBOX_DIR).st_mode) == 0o700
-        assert os.listdir(cap.OUTBOX_DIR) == [current + ".json"]
+        assert outbox() == [current] and os.listdir(cap.OUTBOX_DIR)[0].endswith(".json")
 
 
 def test_turn_is_sent_even_when_it_cannot_be_saved():
@@ -1192,7 +1197,7 @@ def test_outbox_over_the_cap_deletes_the_oldest():
         size = os.path.getsize(os.path.join(cap.OUTBOX_DIR, "a.json"))
         assert cap.MAX_OUTBOX_BYTES == 50 * 1024 * 1024
         first = run_turn(root)
-        current_size = os.path.getsize(os.path.join(cap.OUTBOX_DIR, first + ".json"))
+        current_size = cap.outbox_files()[-1][2]
         with patch.object(cap, "MAX_OUTBOX_BYTES", current_size + size):
             assert run_turn(root) == first
         assert outbox() == ["c", first], outbox()
@@ -1276,6 +1281,95 @@ def test_secret_across_a_truncation_cut_is_redacted_in_prompt_and_response():
             event = cap.build_event("fake", "/work/app", turn)
         for field in ("message", "response"):
             assert "[TRUNCATED]" in event[field] and "a1B2" not in event[field], field
+
+
+def with_uuid(entry, uuid) -> dict:
+    return {**entry, "uuid": uuid}
+
+
+def event_of(entries, updates_turns=True, session="fake-session") -> dict:
+    path = write_transcript(entries)
+    try:
+        with patch.object(cap, "get_git_info", return_value=("project", "user")), \
+                patch.object(cap, "IGNORE_FILE", path + ".missing"):
+            return cap.capture("claude-code", {"cwd": "/work/app", "session_id": session,
+                                               "transcript_path": path}, updates_turns)
+    finally:
+        os.unlink(path)
+
+
+def test_turn_that_grows_keeps_its_id_when_the_backend_updates_turns():
+    turn = [with_uuid(user("fix it"), "u1"), assistant([text("half")])]
+    grown = turn + [queued("and this"), assistant([text("done")])]
+    first, second = event_of(turn), event_of(grown)
+    assert first["event_id"] == second["event_id"] == event_of(turn)["event_id"], (first, second)
+    assert "done" in second["response"] and len(first["event_id"]) == 32
+    again = event_of(grown + [with_uuid(user("fix it"), "u2"), assistant([text("half")])])
+    assert again["event_id"] != first["event_id"]
+    assert event_of(turn, session="other")["event_id"] != first["event_id"]
+
+
+def test_event_id_is_the_old_hash_unless_an_update_would_be_stored():
+    turn = [with_uuid(user("fix it"), "u1"), assistant([text("half")])]
+    old = cap.make_event_id("fake-session", "fix it", "half")
+    assert event_of(turn, updates_turns=False)["event_id"] == old
+    assert event_of([user("fix it"), turn[1]])["event_id"] == old
+    assert event_of([with_uuid(user("fix it"), 7), turn[1]])["event_id"] == old
+    for length, is_old in ((cap.MAX_FIELD_CHARS, False), (cap.MAX_FIELD_CHARS + 1, True)):
+        event = event_of([turn[0], assistant([text("x" * length)])])
+        hashed = cap.make_event_id("fake-session", "fix it", "x" * length)
+        assert (event["event_id"] == hashed) is is_old, length
+
+
+def test_env_file_says_whether_the_backend_updates_turns():
+    with tempfile.TemporaryDirectory() as root:
+        env = os.path.join(root, ".env")
+        for line, expected in (("", False), ("CONVEX_UPDATES_TURNS=1\n", True), ("CONVEX_UPDATES_TURNS=0\n", False)):
+            with open(env, "w", encoding="utf-8") as f:
+                f.write("CONVEX_URL=https://example.invalid\nCONVEX_TOKEN=fake\n" + line)
+            with patch.object(cap, "ENV_FILE", env):
+                assert cap.load_env() == ("https://example.invalid", "fake", expected), line
+
+
+def grow_turn(root, *answers):
+    path = os.path.join(root, "transcript.jsonl")
+    with open(path, "w", encoding="utf-8") as f:
+        for entry in (with_uuid(user("fix it"), "u1"), *(assistant([text(a)]) for a in answers)):
+            f.write(json.dumps(entry) + "\n")
+    hook = {"cwd": root, "session_id": "fake-session", "transcript_path": path}
+    with patch.object(cap.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(hook).encode("utf-8")))):
+        cap.main([])
+
+
+def waiting_responses() -> list[str]:
+    found = []
+    for _, path, _ in cap.outbox_files():
+        with open(path, encoding="utf-8") as f:
+            found.append(json.load(f)["response"])
+    return found
+
+
+def test_send_of_a_short_turn_does_not_delete_its_longer_version():
+    server = FakeServer(OFFLINE, 200, OFFLINE)
+    with pulse_home(server, updates_turns=True) as root:
+        def later_firing():
+            if len(server.sent) == 1:
+                grow_turn(root, "half", "done")
+
+        server.on_request = later_firing
+        grow_turn(root, "half")
+        assert len(set(server.sent)) == 1, server.sent
+        left = waiting_responses()
+        assert len(left) == 1 and "done" in left[0], left
+
+
+def test_both_versions_of_an_unsent_turn_wait_in_the_outbox():
+    with pulse_home(FakeServer(OFFLINE), updates_turns=True) as root:
+        grow_turn(root, "half")
+        grow_turn(root, "half", "done")
+        grow_turn(root, "half", "done")
+        assert sorted(map(len, waiting_responses())) == [len("half"), len("half\n\ndone")], waiting_responses()
+        assert len(set(outbox())) == 1, outbox()
 
 
 def git(folder, *args):
