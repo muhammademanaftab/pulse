@@ -95,16 +95,17 @@ SECRET_NAME = (
 SECRET_KEY_NAME = (
     r"(?:secret[_-]?key[_-]?base|encryption[_-]?key|private[_-]?key"
     r"|service[_-]?role[_-]?key|deploy[_-]?key)")
-BLANKS = r"(?:\s|\\[nrt])*"
+WRITTEN_BLANK = r"\\(?-i:[nrt])"
+BLANKS = r"(?:\s|" + WRITTEN_BLANK + r")*"
 NEXT_LINE_IS_A_KEY = (
-    r"[ \t]*(?:[\r\n]|\\[nr])" + BLANKS +
+    r"[ \t]*(?:[\r\n]|\\(?-i:[nr]))" + BLANKS +
     r"(?:#|" + QUOTE + r")?(?:[\w.-]+(?:" + QUOTE + r")?\s*:\s|(?-i:[A-Z0-9_]+|[a-z0-9_.-]+)\s*=(?!=))")
-SEPARATOR = r"\s*[=:](?!" + NEXT_LINE_IS_A_KEY + r")" + BLANKS
+SEPARATOR = r"\s*[=:](?!" + NEXT_LINE_IS_A_KEY + r")(?:\s|\\[nrt])*?"
 NOT_A_LOOKUP = (
     r"(?!(?:" + QUOTE + r")?(?:process\.env|os\.[a-z]|\$\{?[A-Za-z_]|undefined\b|null\b|None\b|\[REDACTED:)"
     r"|" + ESCAPED_QUOTE + r"(?:[$#]?\{[A-Za-z_]|\$\(|\\{1,7}\(|\(?\[|\(\?|<[A-Za-z]|['\"]))")
 UNQUOTED_VALUE = (
-    r"(?:(?!\\[nrt]|" + ESCAPED_QUOTE + r"|(?:" + SECRET_NAME + r"|" + SECRET_KEY_NAME + r")\b(?:" + QUOTE +
+    r"(?:(?!" + WRITTEN_BLANK + r"|" + ESCAPED_QUOTE + r"|(?:" + SECRET_NAME + r"|" + SECRET_KEY_NAME + r")\b(?:" + QUOTE +
     r")?\s*[=:])[^\s'\"]){8,}")
 KEY_VALUE_CHAR = r"[^\s'\"`\\,;$(){}\[\]<>|]"
 NOT_A_PATH_OR_CALL = (

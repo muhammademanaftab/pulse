@@ -443,11 +443,35 @@ def test_leaves_code_that_prints_json_or_builds_regexes():
         assert_untouched(text)
 
 
+def test_a_backslash_before_a_capital_letter_is_part_of_the_value():
+    end = "ango" + "99xyz"
+    for letter in "NRT":
+        for value in ("Corp\\" + letter + end, "\\" + letter + end, "\\" + letter + "ango99", "C\\" + letter + "\\" + letter + end,
+                      "hunter2hunter2\\" + letter + end, "\\" + letter + "abcde9="):
+            for name, kind in (("password", "assignment"), ("DB_PASSWORD", "assignment"), ("api_key", "assignment"),
+                               ("pwd", "password"), ("PASS_ADMIN", "password")):
+                for separator in ("=", ": ", "=\n", "=\\n", ":\n  "):
+                    for after in ("", " next", "\nnext", "\\nnext"):
+                        assert_redacts_to(name + separator + value + after,
+                                          name + separator + "[REDACTED:" + kind + "]" + after)
+
+
+def test_a_capital_letter_escape_before_a_value_does_not_hide_it():
+    value = "hunter2" * 2
+    for letter in "NRT":
+        for gap in ("\\" + letter + " ", " \\" + letter + "\n", "\\" + letter + "\\" + letter + "  "):
+            for quote in ("", "'", '"', '\\"'):
+                assert_hides("password=" + gap + quote + value + quote, value)
+        assert_hides("password=\\" + letter + '"' + value + '"', value)
+        assert_hides("x\\" + letter + "pwd=" + value, value)
+
+
 def test_large_hostile_input_does_not_stall_the_hook():
     for unit in ("-eyJ" + "a" * 11, "\\neyJ" + "a" * 11 + ".", "password:\n", "password=\\n", "\n", "a1B2",
                  "curl -u a:", "mysql -p ", "cookie: ", "prod:a|", "private_key: ",
                  "\\", '\\"', '\\\\\\"', "\\" * 50 + '"', 'password\\": \\"', 'token\\":\\"\\",', 'pwd=' + "\\" * 30,
-                 'pass\\":\\n\\"', 'api_key: \\"a b '):
+                 'pass\\":\\n\\"', 'api_key: \\"a b ',
+                 "\\N", "\\n", "password=\\T"):
         start = time.process_time()
         cap.redact("password:" + unit * (200_000 // len(unit)))
         took = time.process_time() - start
