@@ -250,8 +250,8 @@ def test_writing_guide_names_every_banned_phrase_and_passes_the_lint():
     listed = re.search(r"^- Banned phrases: (.*?)\.$", guide, re.M | re.S)
     assert listed, "humanizer.md has no `Banned phrases:` list"
     assert re.findall(r"`([^`]+)`", listed.group(1)) == sys.modules["common"].BANNED_WORDS
-    assert not dg.DASH_RE.search(guide)
-    assert not dg.BANNED_RE.search(dg.strip_code(guide))
+    assert not sys.modules["common"].DASH_RE.search(guide)
+    assert not sys.modules["common"].BANNED_RE.search(dg.strip_code(guide))
 
 
 PREV = GOOD.replace('date: "2026-06-02"', 'date: "2026-06-01"').replace(
