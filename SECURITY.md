@@ -11,7 +11,9 @@ a `StopFailure` hook for turns that end in an API error. For each turn it stores
 your Convex deployment:
 
 - your prompt text, including messages you send while Claude is working, and the
-  assistant response (including thinking blocks and the text of an API error)
+  assistant response (including thinking blocks and the text of an API error), read
+  from the session's transcript, or from the hook's own input for a final message the
+  transcript does not hold yet
 - tool calls and their inputs, with `content`, `old_string`, `new_string` and
   `new_source` dropped at any depth, so the bodies of file writes and edits are not
   sent. Shell commands are sent as written, so a command that writes a file inline
@@ -60,9 +62,9 @@ longer version or, with an older backend, both.
   and is written `0600` (owner read/write only). Captured data under `~/.pulse/`
   and any `.env` or `*.jsonl` are gitignored and must never be committed.
 - **Unsent turns on disk.** Each turn is saved to `~/.pulse/outbox/` just before it is
-  sent (a longer version of the same turn as its own file) and deleted once your deployment has answered that it stored it. If the send
-  fails, the file stays and a later turn retries it. The file holds exactly what would
-  be sent: the fields listed above, with the prompt and response already redacted and
+  sent (a longer version of the same turn as its own file) and deleted once your
+  deployment has answered that it stored it. If the send fails, the file stays and a
+  later turn retries it. The file holds exactly what would be sent: the fields listed above, with the prompt and response already redacted and
   truncated. It is not encrypted. The folder is `0700` and its files `0600` (owner only;
   Windows uses the permissions of your user folder instead). The outbox is capped at
   50 MB: past that, the files that have waited longest since they were saved or last

@@ -18,6 +18,10 @@ fake hook input for it to `HOOK_INPUTS` in tests/test_capture.py. The folder
 function must use the hook input only: it runs before the ignore list is checked,
 so it must not open the session.
 
+Claude Code writes its transcript late. If the turn's final message (or the text of the
+API error that ended it) is in the hook input but not in the transcript yet, the hook
+waits up to 2 seconds for it and then takes it from the hook input.
+
 Credentials live in `~/.pulse/.env` (written by skills/setup/install.py):
 
     CONVEX_URL=https://<deployment>.convex.site   # the .site URL, not .cloud
@@ -68,6 +72,7 @@ MAX_BACKLOG_SENDS = 5
 BACKLOG_SECONDS = 5
 MAX_PARTIAL_FILE_SECONDS = 3600
 POST_TIMEOUT_SECONDS = 5
+TRANSCRIPT_WAIT_SECONDS = 2
 NEVER_ACCEPTED_STATUSES = {400, 413}
 MAX_FIELD_CHARS = 100_000
 DEFAULT_SOURCE = "claude-code"
@@ -219,7 +224,7 @@ def make_event_id(*parts: str) -> str:
     Built only from transcript content (never the clock), so two firings for the
     same turn produce the same id. The parts are the session id and the turn_id, or
     the session id, prompt and response: then a turn that grew gets a second id."""
-    return hashlib.sha256(":".join(parts).encode("utf-8")).hexdigest()[:32]
+    return hashlib.sha256(":".join(map(str, parts)).encode("utf-8")).hexdigest()[:32]
 
 
 def log(msg: str) -> None:
@@ -452,7 +457,7 @@ def render_assistant(parsed: list[dict], start: int) -> tuple[str, str | None]:
 
 def read_transcript(path: str) -> list[dict]:
     parsed = []
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -485,6 +490,56 @@ def extract_turn(parsed: list[dict], prompt_id: str | None = None
         return None, None, None, None
     queued = [text for entry in parsed[start + 1:] if (text := extract_queued_text(entry))]
     return "\n\n".join([typed, *queued]), response, model, parsed[start].get("uuid")
+
+
+def prompt_span(parsed: list[dict], prompt_id: str | None) -> tuple[int, int] | None:
+    """Where the entries of one prompt start and end; None if the file has none."""
+    ids = [(i, entry["promptId"]) for i, entry in enumerate(parsed) if entry.get("promptId")]
+    own = [i for i, value in ids if value == prompt_id]
+    if not own:
+        return None
+    return own[0], next((i for i, _ in ids if i > own[-1]), len(parsed))
+
+
+def ends_with_message(entries: list[dict], message: str) -> bool:
+    """Whether the last assistant message is `message`, whitespace aside. Claude Code
+    writes each block as its own entry. Text the turn went on after does not count."""
+    texts: list[str] = []
+    message_id = None
+    for entry in entries:
+        queued = entry.get("attachment")
+        if entry.get("type") == "user" or isinstance(queued, dict) and queued.get("type") == "queued_command":
+            texts = []
+        elif entry.get("type") == "assistant":
+            msg = message_of(entry)
+            blocks = [b for b in msg.get("content") or [] if isinstance(b, dict)]
+            if msg.get("id") != message_id:
+                texts, message_id = [], msg.get("id")
+            texts += [content_text([block]) for block in blocks]
+            if msg.get("stop_reason") == "tool_use" or any(b.get("type") == "tool_use" for b in blocks):
+                texts = []
+    wanted = "".join(message.split())
+    return any("".join("".join(texts[i:]).split()) == wanted for i in range(len(texts)))
+
+
+def read_finished_turn(path: str, prompt_id: str | None, last_message: str | None) -> list[dict]:
+    """The transcript once it holds the turn's final message. Claude Code writes the
+    file late, so wait for the message, and add it if it does not come in time."""
+    deadline = time.monotonic() + TRANSCRIPT_WAIT_SECONDS
+    while True:
+        parsed = read_transcript(path)
+        if not isinstance(last_message, str) or not last_message.strip():
+            return parsed
+        span = prompt_span(parsed, prompt_id)
+        if ends_with_message(parsed[slice(*span)] if span else parsed, last_message):
+            return parsed
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    if span:
+        parsed.insert(span[1], {"type": "assistant", "message": {
+            "model": SYNTHETIC_MODEL, "content": [{"type": "text", "text": last_message}]}})
+    return parsed
 
 
 def post_event(url: str, token: str, payload: dict) -> None:
@@ -622,8 +677,9 @@ def claude_code_turn(hook_input: dict) -> dict | None:
     if not transcript_path or not os.path.isfile(transcript_path):
         log(f"transcript not found: {transcript_path}")
         return None
+    prompt_id = hook_input.get("prompt_id")
     prompt, response, model, uuid = extract_turn(
-        read_transcript(transcript_path), hook_input.get("prompt_id"))
+        read_finished_turn(transcript_path, prompt_id, hook_input.get("last_assistant_message")), prompt_id)
     if not prompt:
         log("no real user prompt found, skipping")
         return None

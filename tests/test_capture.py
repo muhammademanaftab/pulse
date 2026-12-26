@@ -645,6 +645,7 @@ def test_event_id_stable_across_refires():
     assert a == b
     assert len({a, c, d}) == 3
     assert len(a) == 32 and all(ch in "0123456789abcdef" for ch in a)
+    assert cap.make_event_id(None, "p", "r") == cap.make_event_id("None", "p", "r")
 
 
 def test_clean_text_passthrough():
@@ -1370,6 +1371,131 @@ def test_both_versions_of_an_unsent_turn_wait_in_the_outbox():
         grow_turn(root, "half", "done")
         assert sorted(map(len, waiting_responses())) == [len("half"), len("half\n\ndone")], waiting_responses()
         assert len(set(outbox())) == 1, outbox()
+
+
+class LaggingFile:
+    """Stands in for the clock: each sleep adds the next lines to the transcript."""
+
+    def __init__(self, path, *later):
+        self.path, self.later, self.now, self.sleeps = path, list(later), 0.0, 0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.sleeps += 1
+        if self.later:
+            with open(self.path, "ab") as f:
+                f.write(self.later.pop(0))
+
+
+def lagging_turn(entries, last_message, *later, prompt_id="p1", **hook):
+    path = write_transcript(entries)
+    clock = LaggingFile(path, *(e if isinstance(e, bytes) else json.dumps(e).encode("utf-8") + b"\n" for e in later))
+    try:
+        with patch.object(cap, "time", clock), patch.object(cap, "log"):
+            turn = cap.claude_code_turn({"transcript_path": path, "session_id": "s", "prompt_id": prompt_id,
+                                         "last_assistant_message": last_message, **hook})
+    finally:
+        os.unlink(path)
+    return turn, clock
+
+
+def said(value, message_id=None, stop_reason=None) -> dict:
+    entry = assistant([text(value)])
+    entry["message"].update(id=message_id, stop_reason=stop_reason)
+    return entry
+
+
+BASH = {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}
+RESULT = {**tool_result("ok"), "promptId": "p1"}
+
+
+def test_turn_that_is_complete_in_the_transcript_does_not_wait():
+    earlier = [typed("before", "p0"), said("an answer")]
+    for entries, last_message in (
+            ([said("all  done\n\nbye ")], "all done\nbye"),
+            ([said("Done.", "m1"), assistant([BASH]), RESULT, said("Done.", "m2")], "Done."),
+            ([assistant([text("part one"), text("part two")])], "part one\npart two"),
+            ([said("part one", "m1"), said("part two", "m1")], "part two"),
+            ([said("part one", "m1"), said("part two", "m1")], "part one\n\npart two"),
+            ([said("all done"), {"type": "system"}, {"type": "attachment", "attachment": {"type": "hook"}}], "all done"),
+            ([said("all done"), typed("next prompt", "p2")], "all done"),
+            ([said("all done"), typed(NOTIFICATION, "p2"), said("noted")], "all done"),
+            ([API_ERROR], "API Error: 529 overloaded"),
+            ([said("half")], None), ([said("half")], ""), ([said("half")], " \n"), ([said("half")], ["x"])):
+        turn, clock = lagging_turn(earlier + [typed("go", "p1")] + entries, last_message)
+        assert clock.sleeps == 0, (entries, last_message)
+        plain, _ = lagging_turn(earlier + [typed("go", "p1")] + entries, None)
+        assert turn == plain, (turn, plain)
+
+
+def test_final_message_that_arrives_late_is_waited_for():
+    late = json.dumps({**said("caf\u00e9 is open"), "uuid": "a1"}, ensure_ascii=False).encode("utf-8") + b"\n"
+    cut = late.index(b"\xc3") + 1
+    for later in ((late,), (late[:cut], late[cut:]), (b"", b"", late)):
+        turn, clock = lagging_turn([typed("go", "p1"), said("working"), assistant([BASH]), RESULT],
+                                   "caf\u00e9 is open", *later)
+        assert turn["response"].count("caf\u00e9 is open") == 1 and turn["response"].endswith("open"), turn
+        assert clock.sleeps == len(later), (clock.sleeps, len(later))
+
+
+def test_final_message_that_never_arrives_is_added():
+    before = [typed("earlier", "p0"), said("Done.")]
+    for entries in ([], [said("working"), assistant([BASH]), RESULT],
+                    [said("Done.", "m1"), assistant([BASH]), RESULT],
+                    [said("Done.", "m1", "tool_use")],
+                    [said("Done.", "m1"), {"type": "assistant", "message": {"id": "m1", "content": [BASH]}}],
+                    [said("Done.", "m1"), {"type": "assistant", "message": {
+                        "id": "m2", "content": [{"type": "thinking", "thinking": "hm"}]}}],
+                    [said("Done."), queued("one more thing")]):
+        turn, clock = lagging_turn(before + [typed("go", "p1")] + entries, "Done.")
+        assert turn["prompt"].startswith("go") and turn["response"].endswith("Done."), (entries, turn)
+        assert turn["response"].count("Done.") == 1 + str(entries).count("Done."), (entries, turn)
+        assert 1.9 <= clock.now <= 2.2, clock.now
+
+
+def test_final_message_is_not_added_to_a_turn_the_hook_did_not_name():
+    for prompt_id in (None, "", "p9"):
+        turn, clock = lagging_turn([typed("one", "p1"), said("answer one")], "answer two", prompt_id=prompt_id)
+        assert (turn["prompt"], turn["response"]) == ("one", "answer one"), (prompt_id, turn)
+        assert clock.sleeps, prompt_id
+
+
+def test_added_message_lands_in_its_own_turn():
+    turn, _ = lagging_turn([typed("one", "p1"), said("working"), typed("two", "p2"), said("answer two")], "answer one")
+    assert (turn["prompt"], turn["response"]) == ("one", "working\n\nanswer one"), turn
+    turn, _ = lagging_turn([typed("one", "p1"), said("started"), typed(NOTIFICATION, "p2")], "finished", prompt_id="p2")
+    assert (turn["prompt"], turn["response"]) == ("one", "started\n\nfinished"), turn
+
+
+def test_api_error_the_transcript_does_not_hold_yet_is_stored():
+    error = "API Error: Rate limit reached"
+    hook = {"hook_event_name": "StopFailure", "error": "rate_limit", "error_details": "429 Too Many Requests"}
+    for typed_text, prompt in (("fix the bug", "fix the bug"), ("<command-name>/review</command-name>", "/review")):
+        turn, _ = lagging_turn([typed("earlier", "p0"), said("earlier answer"), typed(typed_text, "p1")], error, **hook)
+        assert (turn["prompt"], turn["response"], turn["model"]) == (prompt, error, "claude-code"), turn
+    turn, _ = lagging_turn([typed("go", "p1"), said("half")], error, **hook)
+    assert (turn["response"], turn["model"]) == ("half\n\n" + error, "claude-test"), turn
+
+
+def test_added_message_is_redacted_and_an_ignored_folder_is_never_read():
+    path = write_transcript([typed("go", "p1")])
+    hook = {"cwd": os.path.dirname(path), "transcript_path": path, "session_id": "s", "prompt_id": "p1",
+            "last_assistant_message": "used " + FAKE_SECRET}
+    ignore = path + ".ignore"
+    clock = LaggingFile(path)
+    with patch.object(cap, "IGNORE_FILE", ignore), patch.object(cap, "log"), patch.object(cap, "time", clock), \
+            patch.object(cap, "get_git_info", return_value=("project", "user")):
+        assert cap.capture("claude-code", hook)["response"] == "used [REDACTED:token]"
+        with open(ignore, "w", encoding="utf-8") as f:
+            f.write(hook["cwd"] + "\n")
+        with patch.object(cap, "read_transcript") as read:
+            assert cap.capture("claude-code", hook) is None
+            read.assert_not_called()
+    os.unlink(path)
+    os.unlink(ignore)
 
 
 def git(folder, *args):
