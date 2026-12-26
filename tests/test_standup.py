@@ -145,7 +145,6 @@ def test_collect_uses_configured_timezone_and_returns_json():
 def test_lint_sections_bullets_placeholders_and_style():
     assert st.lint_standup(DRAFT) == []
     assert st.lint_standup("\ufeff" + DRAFT) == []
-    assert st.lint_standup(DRAFT.replace("No blockers recorded.", "Ran `delve` on [[Foo \u2013 Bar|Foo]].")) == []
     for text, expected in (
         (DRAFT.replace("## Today", "## Tomorrow"), "sections must be exactly"),
         (DRAFT + "\n## Extra\n\n- x\n", "sections must be exactly"),
@@ -154,7 +153,9 @@ def test_lint_sections_bullets_placeholders_and_style():
         ("Preamble\n\n" + DRAFT, "without a preamble"),
         (DRAFT.replace("No blockers recorded.", "<blockers>"), "template placeholder"),
         (DRAFT.replace("No blockers recorded.", "Fixed\u2014done."), "em/en dash"),
-        (DRAFT.replace("No blockers recorded.", "After leveraging logs."), "AI-tell phrase")):
+        (DRAFT.replace("No blockers recorded.", "After leveraging logs."), "AI-tell phrase"),
+        (DRAFT.replace("No blockers recorded.", "Ran `delve`."), "AI-tell phrase"),
+        (DRAFT.replace("No blockers recorded.", "See [[Foo \u2013 Bar|Foo]]."), "em/en dash")):
         problems = st.lint_standup(text)
         assert any(expected in problem for problem in problems), (expected, problems)
 

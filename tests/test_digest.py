@@ -231,7 +231,7 @@ def test_banned_phrase_and_dash_fail_full_lint():
 
 
 def lint_errors(text: str, **kw) -> str:
-    path = note_path(vault_with({"2026-06-02": text}), "2026-06-02")
+    path = note_path(vault_with({**kw.get("earlier", {}), "2026-06-02": text}), "2026-06-02")
     args = type("A", (), {"notes": [path], "allow_legacy": kw.get("allow_legacy", False), "loops_json": None})
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
         assert dg.cmd_lint(args) == (1 if err.getvalue() else 0)
@@ -258,10 +258,28 @@ def test_project_names_do_not_let_banned_words_into_the_prose():
         ("- [ ] Add the preview button to mobile. (delve, since Jun 2)",
          "- [ ] Add the preview button to mobile. (delve, since Jun 2; delve again)", 33),
         ("tags: [pulse, daily]", "tags: [pulse, delve]", 3),
-        ("PR #41", "[[Web App|delve deeper]]", 24)):
+        ("PR #41", "[[Web App|delve deeper]]", 24),
+        ("PR #41", "[[delve|delve deeper]]", 24),
+        ("PR #41", "[[delve#We delve in]]", 24),
+        ("PR #41", "[[This delve works]]", 24),
+        ("### [[delve]]", "### [[delve|We delve in]]", 18),
+        ("(delve, since Jun 2)", "(We delve in, since Jun 2)", 33)):
         errors = lint_errors(note.replace(old, new))
         assert f"line {line}: AI-tell phrase 'delve'" in errors, (new, errors)
     assert "line 14: em/en dash" in lint_errors(GOOD.replace("Made the", "Made \u2013 the"))
+
+
+def test_a_carried_item_may_name_a_project_that_only_the_previous_note_has():
+    for name in ("delve", "Foo \u2013 Bar"):
+        loop = f"- [ ] Call Sam. ({name}, since Jun 1)"
+        today = GOOD + loop + "\n"
+        worked_on = GOOD.replace("Web App", name)
+        legacy = worked_on.split("## Open loops")[0] + "## Next\n\n- Call Sam.\n"
+        carried = GOOD.replace("- [ ] Add the preview button to mobile. (Web App, since Jun 2)", loop)
+        for earlier in (carried, legacy):
+            errors = lint_errors(today, earlier={"2026-06-01": earlier})
+            assert errors == "", errors
+        assert "line 34" in lint_errors(today)
 
 
 def test_allow_legacy_skips_structure_only_for_old_notes():
@@ -276,7 +294,9 @@ def test_allow_legacy_skips_structure_only_for_old_notes():
 
 
 def test_banned_phrase_inside_code_is_fine():
-    assert common.style_problems("Renamed `non-trivial-check.sh`\n```\ndelve \u2014 deeper\n```") == []
+    code = "Added a preview button in `non-trivial-check.sh`.\n\n```\ndelve \u2014 deeper\n```\n"
+    errors = lint_errors(GOOD.replace("Added a preview button. Deployed.\n", code))
+    assert errors == "", errors
 
 
 PREV = GOOD.replace('date: "2026-06-02"', 'date: "2026-06-01"').replace(

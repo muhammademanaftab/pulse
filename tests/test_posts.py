@@ -172,10 +172,12 @@ def test_devlog_allows_markdown_and_has_no_social_post_length_limit():
     assert po.lint_post(draft) == [], po.lint_post(draft)
 
 
-def test_links_to_a_project_page_may_hold_a_dash_or_a_banned_word():
-    for name in ("delve", "Foo \u2013 Bar"):
-        linked = DRAFT.replace("Next I plan to check the retry path.", f"See [[{name}]] and [[{name}|the page]].")
-        assert po.lint_post(linked) == [], po.lint_post(linked)
+def test_devlog_links_and_code_are_checked_like_prose():
+    for text in ("See [[We delve \u2013 in]].", "See [[We delve \u2013 in|the page]].", "Ran `delve \u2013 in`.",
+                 "```\ndelve \u2013 in\n```", "```\n\nWe delve \u2013 in.\n\n```"):
+        draft = DRAFT.replace("Next I plan to check the retry path.", text)
+        fails(draft, "AI-tell phrase 'delve'")
+        fails(draft, "em/en dash")
     fails(DRAFT.replace("Next I plan", "Next I delve in and plan"), "AI-tell phrase 'delve'")
     fails(DRAFT.replace("Next I plan", "### **Delve deeper**\n\nNext I plan"), "AI-tell phrase 'Delve'")
 

@@ -16,6 +16,7 @@ import json
 import os
 import sys
 import tempfile
+from unittest.mock import patch
 
 from test_digest import GOOD, REPO, load, note_path
 
@@ -197,10 +198,14 @@ Part of [[Pulse Weekly 2026-06|June 2026]]
 """
 
 
-def weekly_lint(text: str) -> str:
+def weekly_lint(text: str, daily: str = GOOD) -> str:
+    repo = tempfile.mkdtemp()
+    os.makedirs(os.path.join(repo, "Pulse", "Daily", "2026-06"))
+    with open(note_path(os.path.join(repo, "Pulse", "Daily"), "2026-06-08"), "w", encoding="utf-8") as f:
+        f.write(daily)
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
         f.write(text)
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+    with patch.dict(os.environ, {"NOTES_REPO": repo}), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
         code = sy.cmd_lint(type("A", (), {"notes": [f.name]}))
     os.unlink(f.name)
     assert (code == 0) == (err.getvalue() == ""), err.getvalue()
@@ -227,11 +232,18 @@ def test_weekly_lint_skips_project_names_but_not_the_prose():
         for label in (f"**{name}**", f"[[{name}]]"):
             note = WEEKLY.replace("**Web App**", label).replace(
                 "## Sources", f"## What I skipped (and why)\n\n- {label}: one quiet mention\n\n## Sources")
-            assert weekly_lint(note) == "", weekly_lint(note)
+            errors = weekly_lint(note, GOOD.replace("Web App", name))
+            assert errors == "", errors
+            assert "line " in weekly_lint(note)
+    for label in ("**Shipped seamlessly \u2014 finally**", "[[Shipped seamlessly \u2014 finally]]"):
+        for days in ("", " (3 days)"):
+            errors = weekly_lint(WEEKLY.replace("- **Web App** (2 days)", f"- {label}{days}"))
+            assert "AI-tell phrase 'seamlessly'" in errors and "em/en dash" in errors, errors
     for old, new in (("shipped a faster home page", "a delve into the home page"),
                      ("Fixed the alerts.", "- **delve** (2 days): alerts."),
                      ("- **Web App** (2 days)", "- Web App and **delve** (2 days)")):
-        assert "AI-tell phrase 'delve'" in weekly_lint(WEEKLY.replace(old, new)), new
+        errors = weekly_lint(WEEKLY.replace(old, new), GOOD.replace("Web App", "delve"))
+        assert "AI-tell phrase 'delve'" in errors, new
 
 
 def test_week_end_must_be_a_sunday():

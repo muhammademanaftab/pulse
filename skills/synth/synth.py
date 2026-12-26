@@ -25,8 +25,9 @@ from datetime import timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    cfg_get, fold_name, get_tz, h2_body, link_into_hubs, load_config, loop_items, notes_repo_dir,
-    pair_loops, parse_note, read_note, render_label, resolve_week_end, strip_code_blocks, style_problems, utf8_stdio)
+    LINK_TARGET_RE, cfg_get, fold_name, get_tz, h2_body, is_one_of, link_into_hubs, load_config, loop_items,
+    note_projects, notes_repo_dir, pair_loops, parse_note, read_note, render_label, resolve_week_end, strip_code,
+    strip_code_blocks, style_problems, utf8_stdio)
 
 WEEKLY_SECTIONS = ["## What you worked on", "## What I skipped (and why)",
                    "## One number to remember", "## Sources"]
@@ -135,13 +136,20 @@ def cmd_week_links(args) -> int:
     return link_into_hubs(args, "weekly")
 
 
-def without_project_labels(body: str) -> str:
+def week_projects(sources: str) -> list[str]:
+    repo = notes_repo_dir(load_config())
+    notes = [os.path.join(repo, f"{target}.md") for target in LINK_TARGET_RE.findall(sources)]
+    return [name for note in notes if os.path.isfile(note) for name in note_projects(read_note(note))]
+
+
+def without_project_labels(body: str, names: list[str]) -> str:
     section, lines = "", []
     for line in body.splitlines():
         if line.startswith("## "):
             section = line.rstrip()
         elif section in COVERAGE_SECTIONS:
-            line = re.sub(r"^- \*\*[^*]+\*\*(?=:| \(\d+ days?\))", "- ", line)
+            label = re.match(r"- \*\*([^*]+)\*\*(?=:| \(\d+ days?\))", line)
+            line = "- " + line[label.end():] if label and is_one_of(label.group(1), names) else line
         lines.append(line)
     return "\n".join(lines)
 
@@ -173,7 +181,8 @@ def cmd_lint(args) -> int:
             if "## Sources" in h2s and "Part of [[" not in footer:
                 problems.append("missing the `Part of [[<weekly hub>|<Month YYYY>]]` footer "
                                 "after a `---` rule")
-            problems += style_problems(without_project_labels(body))
+            names = week_projects(sources)
+            problems += style_problems(without_project_labels(strip_code(body), names), names)
         if problems:
             failed = True
             print(f"FAIL {note}", file=sys.stderr)

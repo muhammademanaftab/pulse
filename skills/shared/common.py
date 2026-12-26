@@ -20,7 +20,7 @@ MONTHS = ["January", "February", "March", "April", "May", "June", "July",
 DASH_RE = re.compile(r"[—–]")
 FENCE_RE = re.compile(r"```.*?```", re.S)
 CODE_RE = re.compile(r"`[^`\n]*`")
-WIKILINK_RE = re.compile(r"\[\[[^\]|\n]*(?:\|([^\]\n]*))?\]\]")
+LINK_TARGET_RE = re.compile(r"\[\[([^\]|#\n]+)")
 MONTH_DIR_RE = re.compile(r"^\d{4}-\d{2}$")
 UNSAFE_LABEL_RE = re.compile(r'[\\/:*?"<>|#^\[\]]')
 DATE_FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.md$")
@@ -51,10 +51,15 @@ def strip_code_blocks(text: str) -> str:
     return FENCE_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
 
 
-def style_problems(text: str) -> list[str]:
+def is_one_of(name: str, names) -> bool:
+    return fold_name(name.strip()) in map(fold_name, names)
+
+
+def style_problems(text: str, project_names=()) -> list[str]:
     problems = []
-    for number, line in enumerate(strip_code_blocks(text).splitlines(), 1):
-        prose = WIKILINK_RE.sub(lambda link: link.group(1) or "", strip_code(line))
+    for number, line in enumerate(text.splitlines(), 1):
+        prose = LINK_TARGET_RE.sub(
+            lambda link: "" if is_one_of(link.group(1), project_names) else link.group(0), line)
         if DASH_RE.search(prose):
             problems.append(f"line {number}: em/en dash")
         if (word := BANNED_RE.search(prose)):
@@ -359,6 +364,13 @@ def parse_note(text: str):
     if current:
         blocks.append(current)
     return " ".join(summary_lines).strip(), blocks
+
+
+def note_projects(text: str) -> list[str]:
+    text = strip_code_blocks(text)
+    loops = loop_items(h2_body(text, "## Open loops") or "")
+    return [block["project"] for block in parse_note(text)[1]] + [
+        item["project"] for item in loops if item["project"]]
 
 
 def _unq(s: str) -> str:
