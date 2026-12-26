@@ -75,6 +75,47 @@ log records a generic configuration error. Changes to this file take effect on
 the next hook invocation. After upgrading Pulse, re-run capture setup to update
 the installed hook. Previously captured events and notes are not deleted.
 
+## Delete captured turns
+
+Run these commands from `backend/` in the clone you set Pulse up from. If you set up
+Pulse before v0.4.0, update the clone and push the backend functions to your
+deployment again first. Until you do, `deleteRows` does not exist and `RETENTION_DAYS`
+has no effect:
+
+```
+git pull
+npm install
+npx convex dev --once
+```
+
+To delete single turns, copy each row's `_id` from the `prompts` table in the Convex
+dashboard (`npx convex dashboard` opens it):
+
+```
+npx convex run prompts:deleteRows '{"ids":["<id>"]}'
+```
+
+It prints how many rows were deleted and how many were missing. A turn that was
+captured more than once can have several rows, so search the table for its text and
+delete every match. If a row is missing, a longer capture may have replaced it under a
+new id, so look it up again.
+
+To delete old turns automatically, set a limit in days:
+
+```
+npx convex env set RETENTION_DAYS 90
+```
+
+Once a day this deletes turns older than the limit that are already marked processed.
+Turns the digest has not processed are kept. The value must be a whole number of 30 or
+more; with anything else, nothing is deleted. Retention is off by default, and
+`npx convex env remove RETENTION_DAYS` turns it off again.
+
+Both delete rows from your Convex deployment only. Your notes and the git history of
+your notes repo keep their own copy of whatever was written from those turns, so
+remove it there too if it is sensitive. Do not run the digest again for a day whose
+turns were deleted: it rebuilds the note from the turns that are left.
+
 ## Unattended runs
 
 The nightly digest, the weekly synth and the weekly post drafts run unattended with
