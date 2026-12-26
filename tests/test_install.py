@@ -597,7 +597,8 @@ def test_capture_setup_checks_the_backend_before_writing_env():
 
 
 def run_installer(home, *args, config_dir=None):
-    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONIOENCODING": "utf-8"}
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONIOENCODING": "utf-8",
+           "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("CLAUDE_CONFIG_DIR", None)
     if config_dir is not None:
         env["CLAUDE_CONFIG_DIR"] = config_dir
