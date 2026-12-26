@@ -461,7 +461,7 @@ def normalize(row: dict) -> dict:
     }
 
 
-def fetch_convex_range(url, token, start_ms, end_ms, opener):
-    endpoint = f"{url.rstrip('/')}/all?startTs={start_ms}&endTs={end_ms}"
-    with opener(Request(endpoint, headers={"Authorization": f"Bearer {token}"}), timeout=30) as response:
+def fetch_convex_range(url, token, start_ms, end_ms, opener, endpoint="all"):
+    address = f"{url.rstrip('/')}/{endpoint}?startTs={start_ms}&endTs={end_ms}"
+    with opener(Request(address, headers={"Authorization": f"Bearer {token}"}), timeout=30) as response:
         return json.loads(response.read().decode("utf-8"))

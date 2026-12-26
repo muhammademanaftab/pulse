@@ -2,10 +2,11 @@
 """Pulse digester (L3): the one script the digest skill calls.
 
 Subcommands (run `digest.py <cmd> -h` for each):
+  pending       print the past days that still have unprocessed rows, oldest first
   fetch         pull a whole day's rows from Convex, bucket by project, print JSON
   render-block  render one Work-log project heading + bullets (correct linking)
   month-links   wire the dated note into its month hub + folder index (idempotent)
-  open-loops    list the previous note's open items to carry into this one
+  open-loops    list the previous note's open items to carry, and the items already in this one
   carry-forward after a backfill, bring every later note's Open loops in line with it
   lint          gate: note layout, typed bullets, open loops carried, no em dash
   coverage      gate: every digest bucket has a block in the note
@@ -26,6 +27,7 @@ import re
 import sys
 from collections import defaultdict
 from datetime import datetime, timedelta
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
@@ -74,6 +76,40 @@ def defer_today(date: str, now: datetime, include_today: bool) -> bool:
     return not include_today and date == now.strftime("%Y-%m-%d") and now.hour < 12
 
 
+def day_rows(url: str, token: str, endpoint: str, date: str, tz) -> list[dict]:
+    start = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=tz)
+    start_ms, end_ms = int(start.timestamp() * 1000), int((start + timedelta(days=1)).timestamp() * 1000)
+    data = fetch_convex_range(url, token, start_ms, end_ms, urlopen, endpoint)
+    return data.get("rows", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+
+
+def cmd_pending(args) -> int:
+    url, token, error = convex_creds()
+    if error:
+        print(json.dumps({"error": error}), file=sys.stderr)
+        return 2
+    tz = get_tz(load_config())
+    now = datetime.now(tz)
+    dates, failed = [], False
+    for back in range(1, args.days + 1):
+        if len(dates) == args.limit:
+            break
+        date = (now - timedelta(days=back)).strftime("%Y-%m-%d")
+        try:
+            if day_rows(url, token, "unprocessed", date, tz):
+                dates.append(date)
+        except Exception as e:
+            failed = True
+            unreachable = isinstance(e, OSError) and not isinstance(e, HTTPError)
+            stopped = "; older days were not checked" if unreachable else ""
+            print(json.dumps({"error": f"fetch failed: {e}{stopped}", "date": date}), file=sys.stderr)
+            if unreachable:
+                break
+    for date in reversed(dates):
+        print(date)
+    return 1 if failed else 0
+
+
 def cmd_fetch(args) -> int:
     cfg = load_config()
     tz = get_tz(cfg)
@@ -88,14 +124,11 @@ def cmd_fetch(args) -> int:
         print(json.dumps({"error": error, "date": date}), file=sys.stderr)
         return 2
 
-    start = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=tz)
-    start_ms, end_ms = int(start.timestamp() * 1000), int((start + timedelta(days=1)).timestamp() * 1000)
     try:
-        data = fetch_convex_range(url, token, start_ms, end_ms, urlopen)
+        rows = day_rows(url, token, "all", date, tz)
     except Exception as e:
         print(json.dumps({"error": f"fetch failed: {e}", "date": date}), file=sys.stderr)
         return 1
-    rows = data.get("rows", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
 
     labels = load_labels(os.path.expanduser(
         cfg_get(cfg, "project_labels", None, os.path.join(pulse_home(), "project-labels.yaml"))))
@@ -231,7 +264,8 @@ def cmd_open_loops(args) -> int:
         print(f"ERROR: --note must be a dated note (YYYY-MM-DD.md), got {args.note!r}", file=sys.stderr)
         return 1
     prev = previous_note(args.note)
-    out = {"previous_note": prev, "carry": [], "legacy_next": [], "closed_in_existing": []}
+    out = {"previous_note": prev, "carry": [], "legacy_next": [],
+           "open_in_existing": [], "closed_in_existing": []}
     if prev:
         text = strip_code_blocks(read_note(prev))
         loops = h2_body(text, "## Open loops")
@@ -248,9 +282,9 @@ def cmd_open_loops(args) -> int:
                     "since": tag.group("since") if tag else None,
                     "age_days": since_age(tag.group("since"), date) if tag else None})
     if os.path.isfile(args.note):
-        loops = loops_of(args.note)
-        out["closed_in_existing"] = [ln for ln in loops.splitlines()
-                                     if (t := TASK_RE.match(ln)) and t.group(1) != " "]
+        for ln in loops_of(args.note).splitlines():
+            if (t := TASK_RE.match(ln)):
+                out["open_in_existing" if t.group(1) == " " else "closed_in_existing"].append(ln)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -304,7 +338,7 @@ def cmd_carry_forward(args) -> int:
         pending = [ln for ln in pending if loop_text(ln) not in present]
         dropped = edit_loops(note, pending, closed)
         if pending:
-            print(f"CARRIED {len(pending)} item(s) into {note}")
+            print(f"CARRIED {len(pending)} item(s) into {note}", *pending, sep="\n  ")
         if dropped > 0:
             print(f"CLOSED {dropped} item(s) in {note}")
     if not later:
@@ -312,7 +346,7 @@ def cmd_carry_forward(args) -> int:
     return 0
 
 
-def lint_structure(text: str, path: str, closed: list[str] = ()) -> list[str]:
+def lint_structure(text: str, path: str, closed: list[str] = (), opened: list[str] = ()) -> list[str]:
     """See skills/digest/references/note-structure.md."""
     problems = []
     text = strip_code_blocks(text.lstrip())
@@ -405,6 +439,10 @@ def lint_structure(text: str, path: str, closed: list[str] = ()) -> list[str]:
     for item in sorted(carried - present.keys()):
         problems.append(f"open loop from {os.path.basename(prev)} is missing; carry it with "
                         f"its exact text (open, done, or dropped): {item[:70]!r}")
+    for ln in opened:
+        if loop_text(ln) not in present:
+            problems.append(f"item already open in this note is missing; write it with its exact "
+                            f"text (open, done, or dropped): {ln[:70]!r}")
     for ln in closed:
         if present.get(loop_text(ln)) != "x":
             problems.append(f"item already closed in this note must stay closed: {ln[:70]!r}")
@@ -423,9 +461,9 @@ def cmd_lint(args) -> int:
             if not raw.lstrip().startswith("---"):
                 problems.append("missing YAML frontmatter")
             if not (args.allow_legacy and h2_body(raw, "## Open loops") is None):
-                closed = (json.load(open(args.loops_json, encoding="utf-8"))["closed_in_existing"]
-                          if args.loops_json else [])
-                problems += lint_structure(raw, note, closed)
+                existing = json.load(open(args.loops_json, encoding="utf-8")) if args.loops_json else {}
+                problems += lint_structure(raw, note, existing.get("closed_in_existing", []),
+                                           existing.get("open_in_existing", []))
             for i, line in enumerate(strip_code_blocks(raw).splitlines(), 1):
                 body = strip_code(line)
                 if DASH_RE.search(body):
@@ -508,10 +546,22 @@ def cmd_check_links(args) -> int:
     return 0
 
 
+def one_or_more(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
 def main() -> int:
     utf8_stdio()
     p = argparse.ArgumentParser(description="Pulse digester (L3).")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    pe = sub.add_parser("pending", help="print the past days that still have unprocessed rows")
+    pe.add_argument("--days", type=one_or_more, default=14, help="how many days back to look, not counting today")
+    pe.add_argument("--limit", type=one_or_more, default=3, help="print at most this many, the most recent ones")
+    pe.set_defaults(fn=cmd_pending)
 
     f = sub.add_parser("fetch", help="fetch a day's rows from Convex -> JSON")
     f.add_argument("--date", default="yesterday")
@@ -544,7 +594,7 @@ def main() -> int:
     li = sub.add_parser("lint", help="gate: layout, typed bullets, open loops, no em dash")
     li.add_argument("notes", nargs="+")
     li.add_argument("--loops-json", default=None,
-                    help="open-loops output: items closed before regeneration must stay closed")
+                    help="open-loops output: items already in the note must be kept, closed ones closed")
     li.add_argument("--allow-legacy", action="store_true",
                     help="only check frontmatter and dashes on notes written before Open loops")
     li.set_defaults(fn=cmd_lint)

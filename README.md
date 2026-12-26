@@ -139,7 +139,33 @@ python3 skills/setup/install.py recall                                # /pulse-r
 python3 skills/setup/install.py rules                                 # /pulse-rules
 ```
 
-After setup, capture is on and every session is recorded.
+After setup, capture is on and every session is recorded. One exception: a turn that ends
+in an API error is recorded only while the session stays open, so a one-shot `claude -p`
+that ends in one is usually missing.
+
+## Upgrade
+
+From your clone, run:
+
+```
+git pull
+python3 skills/setup/install.py
+python3 skills/setup/install.py recall   # only if you use /pulse-recall
+```
+
+If you use the cloud routines, open each one on claude.ai and replace its instructions
+with the new block from [routines/](routines/) (`digest.md`, `synth.md`, `posts.md`).
+Until you do, they keep working as before.
+
+Earlier routine runs may have left notes on `claude/` branches of your notes repo. Merge
+those branches into the default branch first, before the new instructions run. If a month
+hub or an index conflicts, keep the lines from both sides. If a project page conflicts,
+keep either side: the next digest rebuilds it.
+
+If your digest runs late in the evening, also move its trigger to early morning (for
+example 4:07 AM), so each day's note is ready the next morning. Keep the weekly synth on
+Monday, a few hours after the digest. See
+[Trigger times](routines/README.md#trigger-times).
 
 ## Uninstall
 
@@ -149,12 +175,12 @@ From this clone, run:
 python3 skills/setup/install.py uninstall
 ```
 
-This removes Pulse's Stop hook, the installed capture script, `/pulse-recall` and `/pulse-rules`.
+This removes Pulse's hooks, the installed capture script, `/pulse-recall` and `/pulse-rules`.
 Other hooks are kept, and settings are backed up to `~/.claude/settings.json.bak`
 before any Pulse entries are removed. Running it again prints `nothing to remove`.
 
-Your credentials, config and logs in `~/.pulse/`, your Convex deployment and your
-notes repo are kept. To remove that data too, delete the local folders manually
+Your credentials, config, logs and any unsent turns in `~/.pulse/`, your Convex
+deployment and your notes repo are kept. To remove that data too, delete the local folders manually
 and delete the deployment in the Convex dashboard. Disable any cloud routines
 you configured separately.
 
@@ -185,8 +211,11 @@ The digest writes into your notes repo, never into this one:
 ```
 
 The nightly digest, the weekly synth and the weekly post drafts all run as claude.ai
-routines and work with your machine off. See [routines/](routines/) for the routines and the exact fields to
-fill in.
+routines and work with your machine off. Each nightly run writes the 3 most recent days of
+the last 14 that are still waiting, so a day that failed or was missed is tried again.
+After an outage of more than about 10 days, digest the oldest days by hand: ask Claude to
+follow `skills/digest/SKILL.md` for the date. See [routines/](routines/) for the routines and the exact
+fields to fill in.
 
 ## Configuration
 
@@ -215,7 +244,7 @@ project name in your notes (`my-app-backend: My App`), and to list scratch folde
 
 ## Status
 
-Pulse is early (0.x). Capture, the daily note, project pages, the weekly recap, recall, the standup and post drafts (including a devlog) work today. A brag document is planned, not built yet. Expect rough edges and breaking changes until 1.0.
+Pulse is early (0.x). Capture, the daily note, project pages, the weekly recap, recall, the standup and post drafts (including a devlog) work today. Expect rough edges and breaking changes until 1.0.
 
 ## Contributing
 
