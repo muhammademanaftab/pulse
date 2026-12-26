@@ -42,6 +42,9 @@ SKILL file.
    python3 skills/digest/digest.py fetch --date <date> > /tmp/pulse-digest.json
    ```
 
+   If it exits non-zero, report its message and stop. Never add `--force` unless
+   the user asked for it.
+
    The JSON has: `date, timezone, notes_repo_dir, vault_subfolder, projects_dir,
    hub_prefix, index_name, note_path, event_count, new_row_count, deferred_today,
    project_count, buckets:[{project, events:[{ts,timestamp,prompt,response,id}]}],

@@ -127,7 +127,7 @@ def cmd_fetch(args) -> int:
     if os.path.isfile(note_path) and rows_may_be_deleted(date, datetime.now(tz)) and not args.force:
         print(json.dumps({"error": f"a note for {date} already exists and that day started {ROWS_ARE_KEPT_DAYS} or "
                                    "more days ago, so the backend may have deleted some of its rows and a rebuilt "
-                                   "note could lose work. Nothing was changed. To rebuild it anyway, add --force.",
+                                   "note could lose work. Nothing was changed. Only the user can ask for a rebuild.",
                           "date": date}), file=sys.stderr)
         return 2
     out = {
@@ -563,7 +563,8 @@ def main() -> int:
     f.add_argument("--include-today", action="store_true",
                    help="digest today even before noon (by default those rows wait)")
     f.add_argument("--force", action="store_true",
-                   help="rebuild a note whose day started 30 or more days ago (some of its rows may be deleted)")
+                   help="only when the user asked for it: rebuild a note whose day started 30 or more "
+                        "days ago (some of its rows may be deleted)")
     f.set_defaults(fn=cmd_fetch)
 
     r = sub.add_parser("render-block", help="render one Work-log project block")

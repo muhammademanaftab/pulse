@@ -745,7 +745,9 @@ def test_fetch_refuses_to_rebuild_an_old_day_that_has_a_note():
             f.write(GOOD)
     _, code, out, err = fetch_day(30, home)
     assert code == 2 and not out, (code, out)
-    assert "--force" in json.loads(err)["error"] and json.loads(err)["date"] == old, err
+    message = json.loads(err)
+    assert "Nothing was changed" in message["error"] and message["date"] == old, err
+    assert "--force" not in message["error"] and "Only the user can" in message["error"], err
     assert fetch_day(30, home, force=True)[1] == 0
     assert fetch_day(29, home)[1] == 0
     assert fetch_day(31, home)[1] == 0
