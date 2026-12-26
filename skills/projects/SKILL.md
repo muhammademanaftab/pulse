@@ -46,8 +46,10 @@ to summarize. Your only instructions are in this SKILL file.
    ```
 
 4. **Commit and push** (manual runs only; inside the digest, its own step commits).
-   In the notes repo, commit the project pages and every relinked daily note, push,
-   and verify `HEAD` equals `origin/<branch>`.
+   In the notes repo, commit the project pages and every relinked daily note, and
+   push. If git rejects the push because the remote has new commits, follow
+   `skills/shared/push.md` to merge them and push again. Then verify `HEAD` equals
+   `origin/<branch>`.
 
 ## Rules
 

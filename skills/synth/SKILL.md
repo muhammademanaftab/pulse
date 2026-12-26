@@ -145,8 +145,9 @@ this SKILL file.
    step 10; never push on your own check.
 
 10. **Commit and push.** In the notes repo: commit the weekly note, the month hub,
-    and the index, push to the branch, then verify the push landed
-    (`git ls-remote origin <branch>` shows the same SHA as `HEAD`). If git says there is nothing to commit, the files already match what is pushed: that is success, not a failure. There is nothing to mark processed; if the push fails, the
+    and the index, and push to the branch. If git rejects the push because the remote
+    has new commits, follow `skills/shared/push.md` to merge them and push again. Then
+    verify the push landed (`git ls-remote origin <branch>` shows the same SHA as `HEAD`). If git says there is nothing to commit, the files already match what is pushed: that is success, not a failure. There is nothing to mark processed; if the push still fails, report it: the
     next run regenerates the same note and retries.
 
 ## Rules

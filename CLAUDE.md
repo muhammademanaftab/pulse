@@ -55,7 +55,7 @@ digest SKILL" (notes), matching how Eman actually runs it.
   morning; `synth.md` and `posts.md` weekly, on Monday after it) that clone the repo at a pinned tag and run with the machine off.
 - **Shared:** `skills/shared/common.py` holds what the skill scripts share (config,
   timezone, the linking rule, reading daily notes, hub + index wiring); `skills/shared/humanizer.md` is the
-  one tone guide. A new skill is one folder under `skills/` that imports `common`.
+  one tone guide; `skills/shared/push.md` is what to do when a notes push is rejected. A new skill is one folder under `skills/` that imports `common`.
 - **Tests:** `tests/test_*.py`, plain asserts, run each file directly with `python3`.
 - Scripts are stdlib only and must run on Python 3.9 (the macOS system `python3`).
 
