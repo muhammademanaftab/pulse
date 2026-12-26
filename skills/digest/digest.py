@@ -265,7 +265,7 @@ def dated_loop_id(item: dict) -> tuple:
     return (*loop_id(item), item["since"])
 
 
-def closed_under_an_old_label(items: list[dict], later: list[dict]) -> set:
+def closed_under_an_old_label(items: list[dict], later: list[dict], projects: list[str]) -> set:
     ids, later_ids = set(map(loop_id, items)), set(map(loop_id, later))
     gone = [item for item in items if loop_id(item) not in later_ids]
     new = [item for item in later if loop_id(item) not in ids]
@@ -274,7 +274,8 @@ def closed_under_an_old_label(items: list[dict], later: list[dict]) -> set:
         def is_twin(other: dict) -> bool:
             return (other["text"], other["since"]) == (item["text"], item["since"])
         old_twins = list(filter(is_twin, gone))
-        only_renames = len(old_twins) >= len(list(filter(is_twin, new)))
+        only_renames = (not is_one_of(item["project"] or "", projects)
+                        and len(set(map(loop_id, old_twins))) >= len(list(filter(is_twin, new))))
         if only_renames and all(twin["state"] != "open" for twin in old_twins):
             closed.add(dated_loop_id(item))
     return closed
@@ -307,6 +308,7 @@ def cmd_carry_forward(args) -> int:
         print(f"ERROR: --note must be an existing dated note, got {args.note!r}", file=sys.stderr)
         return 1
     later = [n for n in dated_notes(args.note) if note_date(n) > date]
+    projects = note_projects(read_note(args.note))
     loops = loops_of(args.note)
     items = loop_items(loops)
     pending = [item for item in items if item["state"] == "open"]
@@ -320,7 +322,7 @@ def cmd_carry_forward(args) -> int:
         matches = pair_loops(items, present)
         pending = [item for item, match in zip(items, matches) if item in pending and not match]
         dropped = edit_loops(note, [item["line"] for item in pending],
-                             closed | closed_under_an_old_label(every_item, present))
+                             closed | closed_under_an_old_label(every_item, present, projects))
         if pending:
             print(f"CARRIED {len(pending)} item(s) into {note}")
         if dropped:

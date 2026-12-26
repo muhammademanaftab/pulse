@@ -529,12 +529,27 @@ def test_backfill_closes_an_item_whose_project_was_renamed_later():
         ([done], [f"- [x] {new}, done Jun 3)", other], ["Notifications"]),
         ([done, f"- [ ] {new})"], [f"- [ ] {new})"], ["Web App"]),
         ([done, "- [ ] Update the README. (alerts, since Jun 1)"], [other], ["Notifications", "alerts"])):
-        root = vault_with({"2026-06-02": with_loops(*closed), "2026-06-03": with_loops(*later),
+        backfilled = with_loops(*closed).replace("[[Web App]]", "[[web-app]]")
+        root = vault_with({"2026-06-02": backfilled, "2026-06-03": with_loops(*later),
                            "2026-06-04": with_loops(*later)})
         out = carry_forward(note_path(root, "2026-06-02"))
         for date in ("2026-06-03", "2026-06-04"):
             projects = [i["project"] for i in dg.open_items(dg.loops_of(note_path(root, date)))]
             assert projects == left, (closed, later, projects, out)
+
+
+def test_backfill_keeps_another_projects_item_with_the_same_text():
+    done, open_alerts = "- [x] Update the README. (A, since Jun 1, done Jun 2)", f"- [ ] {ALERTS})"
+    worked_on_alerts = with_loops(done)
+    alerts_only_in_loops = with_loops(done, "- [ ] Call Sam. (Notifications, since Jun 1)").replace(
+        "### **Notifications**", "### **A**")
+    closed_twice = with_loops(done, done).replace("[[Web App]]", "[[A]]").replace("**Notifications**", "**B**")
+    for backfilled, later in ((worked_on_alerts, [open_alerts]), (alerts_only_in_loops, [open_alerts]),
+                              (closed_twice, [f"- [ ] {APP})", open_alerts])):
+        root = vault_with({"2026-06-02": backfilled, "2026-06-03": with_loops(*later)})
+        out = carry_forward(note_path(root, "2026-06-02"))
+        left = [item["line"] for item in dg.open_items(dg.loops_of(note_path(root, "2026-06-03")))]
+        assert set(later) <= set(left), (later, left, out)
 
 
 def test_an_item_reopened_later_is_not_closed_by_a_backfill():
