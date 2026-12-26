@@ -68,7 +68,8 @@ your Convex deployment:
   are deleted, and so are partly written files after an hour, the next time a turn is
   captured. Uninstalling Pulse leaves the outbox in `~/.pulse/`; delete the folder
   yourself if you do not want to keep it.
-- **Size limits.** Fields are truncated before send and the backend rejects
+- **Size limits.** A prompt or response over 100,000 characters is cut after redaction:
+  its start and its end are kept, with `[TRUNCATED]` between them. The backend rejects
   oversized bodies, so a single huge turn cannot wedge ingestion.
 
 ## Exclude private folders

@@ -202,7 +202,8 @@ def redact(text: str) -> str:
 
 def truncate(text: str) -> str:
     if len(text) > MAX_FIELD_CHARS:
-        return text[:MAX_FIELD_CHARS] + "\n[TRUNCATED]"
+        half = MAX_FIELD_CHARS // 2
+        return text[:half] + "\n[TRUNCATED]\n" + text[-half:]
     return text
 
 

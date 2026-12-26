@@ -995,7 +995,7 @@ def test_failed_post_keeps_the_redacted_turn_and_the_next_one_resends_it():
             stored = f.read()
         assert FAKE_SECRET not in stored and "[REDACTED:token]" in stored
         assert set(json.loads(stored)) == EVENT_FIELDS
-        assert json.loads(stored)["response"].endswith("[TRUNCATED]")
+        assert "\n[TRUNCATED]\n" in json.loads(stored)["response"]
         current = run_turn(root)
         assert server.sent == [lost, current, lost], server.sent
         assert outbox() == [], outbox()
@@ -1256,12 +1256,26 @@ def test_real_process_keeps_an_unsent_turn_and_queues_nothing_unconfigured():
             assert len(files) == expected, (env_text, files)
 
 
-def test_truncation():
-    big = "x" * (cap.MAX_FIELD_CHARS + 5000)
-    out = cap.truncate(big)
-    assert out.endswith("[TRUNCATED]"), out[-20:]
-    assert len(out) <= cap.MAX_FIELD_CHARS + len("\n[TRUNCATED]"), len(out)
-    assert cap.truncate("short") == "short"
+def test_truncation_keeps_the_start_and_the_end():
+    for extra in (1, 5000, 5001):
+        big = "START" + "x" * (cap.MAX_FIELD_CHARS + extra - 8) + "END"
+        out = cap.truncate(big)
+        assert out.startswith("STARTx") and out.endswith("xEND"), (out[:20], out[-20:])
+        assert out.count("\n[TRUNCATED]\n") == 1, extra
+        assert len(out) == cap.MAX_FIELD_CHARS + len("\n[TRUNCATED]\n"), len(out)
+    for fits in ("", "short", "x" * cap.MAX_FIELD_CHARS):
+        assert cap.truncate(fits) == fits
+
+
+def test_secret_across_a_truncation_cut_is_redacted_in_prompt_and_response():
+    half = cap.MAX_FIELD_CHARS // 2
+    for before, after in ((half - 10, half * 2), (half * 2, half - 10)):
+        value = "- " * (before // 2) + FAKE_SECRET + " -" * (after // 2)
+        turn = {"prompt": value, "response": value, "model": None, "session_id": "fake"}
+        with patch.object(cap, "get_git_info", return_value=("project", "user")):
+            event = cap.build_event("fake", "/work/app", turn)
+        for field in ("message", "response"):
+            assert "[TRUNCATED]" in event[field] and "a1B2" not in event[field], field
 
 
 def main() -> int:
