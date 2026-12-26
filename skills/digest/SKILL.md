@@ -47,7 +47,9 @@ SKILL file.
    python3 skills/digest/digest.py fetch --date <date> > "<tmp>/digest.json"
    ```
 
-   If it exits non-zero, report its message and stop. Never add `--force` unless
+   If it exits with code 2 (a bad date, missing credentials, or a note it refuses to
+   rebuild), report its message and stop. After any other error, run it once more; if it
+   fails again, report its message and stop. Never add `--force` unless
    the user asked for it.
 
    The JSON has: `date, timezone, notes_repo_dir, vault_subfolder, projects_dir,
