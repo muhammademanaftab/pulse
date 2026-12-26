@@ -194,9 +194,10 @@ forgotten. Only `- [ ]` and `- [x]` lines count; anything else fails lint.
    it as `Open:` in the Work log, even if the rows still show it unfinished. If a tag has no
    `done` or `dropped` yet, add `done <Mon D>` with this note's date.
    **Open items keep their text.** Every `open_in_existing` item appears again with its
-   exact text and `since` date (lint checks the text): open, done, or dropped. A later
-   note may have closed it already, and only the same text matches. If the rows do not
-   support it at all, drop it: `dropped <Mon D>: not in the sessions`.
+   exact text, project and `since` date: open, done, or dropped. Lint matches text and
+   project, or a renamed project when the text and `since` are the same. In later
+   notes an item is matched by project, text and `since`, so a changed one is not
+   recognized there. If the rows do not support it at all, drop it: `dropped <Mon D>: not in the sessions`.
 5. Add an open item for every `Open:` bullet in today's Work log, unless it is one of
    the items above: then the bullet uses that item's exact text.
 6. For each `legacy_next` item the Work log does not show done today, add an open
