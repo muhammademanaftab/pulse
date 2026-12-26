@@ -57,18 +57,21 @@ Fenced examples, other sections and files with invalid dates are not counted.
 
 Open loops are observations within the period, not a complete task history:
 
-- `first_seen_open` and `first_seen_closed` count the first checkbox seen for
-  each item, by project, text and its optional `since` tag.
-- `closed_after_open` counts an observed unchecked-to-checked change.
+- `first_seen_open`, `first_seen_done` and `first_seen_dropped` count the first
+  state seen for each item, by project, text and its optional `since` tag.
+- `done_after_open` counts items seen open and later done.
+- `dropped_after_open` counts items seen open and later dropped. Dropped means
+  given up or gone stale, so never describe it as finished work.
 - `reopened` counts an observed checked-to-unchecked change.
 - `last_seen_open` counts items whose last observed state was unchecked.
 
 Repeated snapshots do not count again. A missing item is not a closure. An
 item first seen unchecked may have been opened before the period; a first
 checked observation may also refer to earlier work. Changed wording or tags
-can look like a different item. Say "first observed open/closed" and
-"observed closures/reopenings", never that all these tasks began or ended
-in the period. The observations carry evidence for checking those claims.
+can look like a different item. Say "first observed open/done/dropped" and
+"observed as done/dropped/reopened", never that all these tasks began or ended
+in the period. The observations carry evidence for checking those claims; their
+`tag` holds the dates and the reason an item was dropped.
 
 ## Write and check the draft
 

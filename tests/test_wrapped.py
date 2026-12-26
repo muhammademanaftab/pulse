@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -88,6 +89,14 @@ def test_ties_are_stable_and_project_totals_can_overlap():
         assert got["busiest_months"] == ["2026-01", "2026-02"], got
         assert [p["project"] for p in got["projects"]] == ["Alpha", "Zebra"], got
         assert sum(p["day_count"] for p in got["projects"]) == 4 and got["recorded_work_days"] == 2, got
+
+
+def test_skill_names_every_loop_count_and_no_other():
+    with tempfile.TemporaryDirectory() as root:
+        note(root, "2026-06-02", work())
+        counts = set(collect(root)["loops"]) - {"observations"}
+    with open(os.path.join(REPO, "skills", "wrapped", "SKILL.md"), encoding="utf-8") as f:
+        assert set(re.findall(r"`(\w+_open|first_seen_\w+|closed_\w+|reopened)`", f.read())) == counts
 
 
 def test_loop_observations_deduplicate_repeats_and_keep_projects_separate():
