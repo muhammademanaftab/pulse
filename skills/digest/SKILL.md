@@ -289,8 +289,9 @@ that still have unprocessed rows, so a day that failed or was missed is tried ag
    apply the stash later: the note is rebuilt from the rows.
 
    If the date was already committed and only its push or its marking failed, leave the
-   commit. It passed the gates and the reviewer, and the next push takes it along. Its
-   rows stay unmarked, so the date stays pending.
+   commit. It passed the gates and the reviewer, and the next push takes it along
+   (after a merge conflict, once the user has merged the branch). Its rows stay
+   unmarked, so the date stays pending.
 
    Then carry on with the next date.
 

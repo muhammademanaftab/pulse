@@ -134,7 +134,8 @@ Run everything from the repo root. Do the phases in order.
 - Never hand-edit Claude Code's `settings.json` or `~/.pulse/config.yaml`; `install.py`
   writes both safely (it backs up, keeps the user's other settings, and can be re-run).
   `settings.json` is in `~/.claude`, or in `CLAUDE_CONFIG_DIR` if the user set it. Its
-  `.bak` holds their last settings without Pulse in them.
+  `.bak` holds their last settings without Pulse in them
+  (one made by v0.3.3 or older may already contain Pulse's hook).
 - The only steps the user does themselves: the Convex login and project choice in a
   separate terminal window (Phase 1) and the claude.ai routine UI (Phase 3). Everything else is yours to run.
 - The Phase 2 first note is preview-only: never commit it, push it or mark rows
