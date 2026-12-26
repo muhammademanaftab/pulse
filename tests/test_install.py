@@ -504,6 +504,7 @@ def test_install_and_uninstall_with_a_chained_hook_and_a_wrapper():
         assert commands("Stop") == ["true; notify-send done"]
         assert commands("StopFailure") == [wrapper]
         assert "Left a hook" in out and wrapper in out and "nothing to remove" not in out, out
+        assert Path(setup.HOOK_DEST).read_bytes() == b""
         before = Path(setup.SETTINGS).read_bytes()
         assert "nothing to remove" in uninstall()
         assert Path(setup.SETTINGS).read_bytes() == before

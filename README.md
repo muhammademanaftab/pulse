@@ -166,6 +166,7 @@ set or change it later, run the commands again.
 
 `settings.json.bak`, next to your settings, holds your last settings without Pulse in them.
 Upgrading and uninstalling do not replace it.
+If Pulse v0.3.3 or older made the backup, it may already contain Pulse's hook.
 
 ## Upgrade
 
@@ -209,8 +210,8 @@ python3 skills/setup/install.py uninstall
 
 This removes Pulse's hooks, the installed capture script and every `/pulse-...` skill, from
 `~/.claude` and from `CLAUDE_CONFIG_DIR` if it is set. Other hooks are kept. If you added a
-command of your own to Pulse's hook, only Pulse's part is taken out. `settings.json.bak`
-keeps your last settings without Pulse. Running it again prints `nothing to remove`.
+command of your own to Pulse's hook, only Pulse's part is taken out. An earlier `settings.json.bak`
+is not changed. Running it again prints `nothing to remove`.
 
 Your credentials, config, logs and any unsent turns in `~/.pulse/`, your Convex
 deployment and your notes repo are kept. To remove that data too, delete the local folders manually

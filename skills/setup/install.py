@@ -448,7 +448,7 @@ def cmd_skill(name: str) -> int:
 
 
 def cmd_uninstall() -> int:
-    removed = False
+    removed, left = False, []
     claude_dirs = list(dict.fromkeys((CLAUDE_DIR, DEFAULT_CLAUDE_DIR)))
     try:
         found = [(path, read_settings(path)) for path in
@@ -464,11 +464,17 @@ def cmd_uninstall() -> int:
                 print(f"Removed the Pulse hook ({', '.join(events)}) from "
                       f"{path}{save_settings(path, settings)}")
             for h in [h for groups in hooks.values() for h in our_hooks(groups)]:
-                print(f"Left a hook in {path} that is not one Pulse wrote; its script is gone, "
-                      f"so change or remove it yourself: {h['command']}")
+                left.append(h)
+                print(f"Left a hook in {path} that is not one Pulse wrote; its script is now empty and "
+                      f"does nothing, so change or remove it yourself: {h['command']}")
 
         for hook in (HOOK_DEST, LEGACY_HOOK):
-            if os.path.lexists(hook):
+            if left and os.path.isfile(hook):
+                if os.path.getsize(hook):
+                    open(hook, "wb").close()
+                    removed = True
+                    print(f"Emptied {hook}")
+            elif os.path.lexists(hook):
                 os.unlink(hook)
                 removed = True
                 print(f"Removed {hook}")
