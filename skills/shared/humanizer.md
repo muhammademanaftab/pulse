@@ -7,7 +7,11 @@ covers the wording.
 
 ## Never change, never add
 
-- Keep file names, paths, counts, dates, ids and quoted errors exactly as they are.
+- Keep file names, paths, counts, dates, ids and quoted errors exactly as they are. If an
+  error message holds an em dash, an en dash or a banned phrase, quote only a part
+  without it, word for word.
+- Tightening a line never drops a fact, a number or a decision from it. Cut only the
+  words around them.
 - Keep typed prefixes (`Outcome:`, `Why:` and the rest), checkboxes,
   `(Project, since ...)` tags, links and citations exactly. Never reword a carried
   open item.
@@ -16,6 +20,14 @@ covers the wording.
   bug's cause was not found, write `Cause: not found`.
 - Never add an opinion or a feeling to a work log. `Learned:` is only for what the rows
   show was learned.
+
+## Never write
+
+- Em dashes or en dashes, also in ranges. Use a period, comma, colon or parentheses, and
+  "to" for a range.
+- Banned phrases: `non-trivial`, `leveraging`, `baked into`, `kicked off`,
+  `blast radius`, `key finding`, `non-negotiable`, `iteratively`, `front-of-mind`,
+  `underweighted`, `pushed through`, `delve`, `seamlessly`.
 
 ## What usually goes wrong
 
@@ -36,7 +48,7 @@ covers the wording.
    in the session".
 8. **Changing names.** Call a thing by the same name every time, so a search finds it.
 9. **Stock shapes.** No "not just X, but Y", no closing line that only sums up or
-   promises more, no bold for emphasis.
+   promises more, no bold for emphasis (a devlog may use a little).
 
 A bullet may start with the verb: "Moved the cache to disk."
 
@@ -46,7 +58,7 @@ The projects are invented. Never copy their content.
 
 Source: `import.py` skipped rows with a blank price; after the edit, 212 of 212 load.
 - Weak: Outcome: Significantly improved the import, ensuring robust data handling.
-- Better: Outcome: The seed import now keeps rows with a blank price. All 212 load.
+- Better: Outcome: `import.py` now loads rows with a blank price. All 212 load.
 
 Source: the user says "SQLite, I don't want to run a server".
 - Weak: Decided: SQLite. Why: it is simple, portable and fast.
@@ -58,8 +70,8 @@ Source: `auth.ts` was edited to raise the login timeout to 30 seconds; nothing w
 
 Source: a day on trail search, which now matches nicknames; a billing page half built.
 - Weak: A productive day across search and billing, laying the groundwork for launch.
-- Better: Most of the day went on trail search, which now finds paths by nickname. The
-  billing page is half built.
+- Better: Spent a day on trail search, which now matches nicknames. The billing page is
+  half built.
 
 ## What differs by output
 
@@ -81,9 +93,8 @@ Reread every line and fix it in place:
 - Would the person say this sentence to a colleague? If not, say it the way they would.
 - Does it still say something without its adjectives? If not, name the fact or cut it.
 
-The lint rejects em and en dashes and a list of stock phrases. When it flags a line,
-rewrite the sentence with a period, comma, colon or parentheses; do not swap in a double
-hyphen or a synonym. Save only the finished text, with no notes about the rewrite.
+When the lint flags a dash or a banned phrase, rewrite the sentence; do not swap in a
+double hyphen or a synonym. Save only the finished text, with no notes about the rewrite.
 
 ---
 

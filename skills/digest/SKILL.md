@@ -110,9 +110,8 @@ SKILL file.
    Open loops). It is a checklist, not a script: rewrite in place so
    the note reads like a person wrote it. Strip the tells it lists (em dashes, AI
    vocabulary, rule-of-three filler, negative parallelisms, `-ing` pseudo-analysis,
-   inline-header lists, vague attributions). Locally you may invoke the `humanizer`
-   Skill directly; the vendored copy is the fallback for cloud routines where
-   `~/.claude/skills/` is absent. **Hard constraints, never break them:** keep every
+   inline-header lists, vague attributions).
+   **Hard constraints, never break them:** keep every
    real file name, path, count, and ID exactly (rewrite phrasing only, never drop or
    invent a fact); keep bullets terse; do NOT add personality, opinions, or first
    person (a work log is technical text, so neutral and plain is the correct human

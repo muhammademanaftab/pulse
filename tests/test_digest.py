@@ -244,6 +244,16 @@ def test_banned_phrase_inside_code_is_fine():
     assert not dg.BANNED_RE.search(dg.strip_code("Renamed `non-trivial-check.sh`"))
 
 
+def test_writing_guide_names_every_banned_phrase_and_passes_the_lint():
+    with open(os.path.join(REPO, "skills", "shared", "humanizer.md"), encoding="utf-8") as f:
+        guide = f.read()
+    listed = re.search(r"^- Banned phrases: (.*?)\.$", guide, re.M | re.S)
+    assert listed, "humanizer.md has no `Banned phrases:` list"
+    assert re.findall(r"`([^`]+)`", listed.group(1)) == sys.modules["common"].BANNED_WORDS
+    assert not dg.DASH_RE.search(guide)
+    assert not dg.BANNED_RE.search(dg.strip_code(guide))
+
+
 PREV = GOOD.replace('date: "2026-06-02"', 'date: "2026-06-01"').replace(
     "- [ ] Add the preview button to mobile. (Web App, since Jun 2)",
     "- [ ] Add the preview button to mobile. (Web App, since Jun 2)\n"
