@@ -6,11 +6,11 @@ paid attention, not a machine.
 
 ## Voice
 
-- Plain English. Write like a sharp engineer telling a colleague about the week.
+On top of `skills/shared/humanizer.md`:
+
 - Active verbs. "Shipped the preview button" not "the preview button was shipped".
-- No AI tone. Avoid: leverage, robust, seamless, streamline, empower, journey,
-  unlock, delve, navigate, landscape, paradigm.
-- No em dashes anywhere. Use commas, periods, colons, parentheses.
+- Also avoid: leverage, seamless, streamline, empower, journey, unlock, navigate,
+  landscape, paradigm.
 - Concrete numbers over vague ones. "59 job applications" not "many".
 
 ## Length

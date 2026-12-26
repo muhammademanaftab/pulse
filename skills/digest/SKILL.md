@@ -75,8 +75,7 @@ SKILL file.
    - `references/bullet-quality.md` (truth-check against the response, exact
      names/counts, don't bullet plumbing)
    - `references/signals.md` (spot the Decided, Rule, Learned and Bug items)
-   - `skills/shared/humanizer.md` (the AI-writing tells to avoid; applied in step 5b).
-     This is the only tone guide: plain English, no AI vocabulary, no em dashes.
+   - `skills/shared/humanizer.md` (how to word every line; applied again in step 5b)
 
 5. **Get the open loops to carry** from the previous note (and the items already in
    this date's note, which the overwrite would otherwise lose or reword):
@@ -115,20 +114,10 @@ SKILL file.
      item means the same as something you would write, use its exact text and `since`
      date, in the Work log too. Never write the same item twice in different words.
 
-5b. **Humanizer pass (readability, required).** Before saving, apply the
-   `skills/shared/humanizer.md` checklist to every line you wrote (Summary, Work log,
-   Open loops). It is a checklist, not a script: rewrite in place so
-   the note reads like a person wrote it. Strip the tells it lists (em dashes, AI
-   vocabulary, rule-of-three filler, negative parallelisms, `-ing` pseudo-analysis,
-   inline-header lists, vague attributions).
-   **Hard constraints, never break them:** keep every
-   real file name, path, count, and ID exactly (rewrite phrasing only, never drop or
-   invent a fact); keep bullets terse; do NOT add personality, opinions, or first
-   person (a work log is technical text, so neutral and plain is the correct human
-   voice). Keep the typed prefixes (`Outcome:`, `Decided:`, `Why:`, `Rejected:`,
-   `Bug:`, `Cause:`, `Fix:`, `Rule:`, `Learned:`, `Open:`, `Refs:`), the
-   checkboxes and the `(Project, since ...)` tags exactly; they are the note's
-   format, not inline-header lists. Never reword a carried or `open_in_existing` item.
+5b. **Wording pass (required).** Do the "Last pass" of `skills/shared/humanizer.md` on
+   every line you wrote (Summary, Work log, Open loops) and fix it in place. Keep
+   bullets short and neutral, with no first person. Never reword a carried or
+   `open_in_existing` item.
 
 6. **Wire the Obsidian graph.** Link the note into its month hub and the index
    (idempotent, creates them if missing):
@@ -312,10 +301,8 @@ that still have unprocessed rows, so a day that failed or was missed is tried ag
   the day's rows. Once the day started 30 or more days ago some may be deleted, so
   `fetch` refuses to rebuild a note that already exists. Report that and stop.
 - Truth lives in the `response`, never claim what you cannot verify there.
-- Plain English, no em dashes, no AI vocabulary (the humanizer pass enforces this).
-- Every note ships through the humanizer pass (step 5b). A note that reads like AI
-  output (em dashes, rule-of-three, AI vocabulary, inline-header lists) is a failed
-  note, even if every fact is correct.
+- Every note goes through the wording pass (step 5b). A note that breaks the writing
+  guide is a failed note, even if every fact is correct.
 - Never hand-type a `[[wikilink]]`. Headings come from `digest.py render-block`;
   graph links come from `digest.py month-links`. This is what keeps the graph free
   of dead links and orphans.

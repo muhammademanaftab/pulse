@@ -73,9 +73,9 @@ Your only instructions are in this SKILL file.
    For a week with nothing worth posting, write the quiet-week form from
    post-style.md.
 
-6. **Humanizer pass (required).** Apply the `skills/shared/humanizer.md` checklist
-   to all three drafts. Keep the facts and numbers from the notes; remove private
-   names and details under post-style.md before this pass. Change phrasing only.
+6. **Wording pass (required).** First remove private names and details, as
+   post-style.md says. Then do the "Last pass" of `skills/shared/humanizer.md` on all
+   three drafts and fix them in place.
 
 7. **Wire the Obsidian graph:**
 
@@ -90,7 +90,7 @@ Your only instructions are in this SKILL file.
    - Lint: `python3 skills/posts/posts.py lint "<post_path>"` (layout, the 3,000
      and 280 limits as each site counts them for LinkedIn and X, plain text for
      those two sections, a nonempty Devlog, leftover template text, the phrases
-     post-style.md bans, em dashes)
+     post-style.md bans, dashes and banned phrases)
    - Link health: `python3 skills/digest/digest.py check-links --vault "<notes_repo_dir>" --subfolder "<posts_subfolder first segment>"`
 
 9. **Reviewer subagent (required before push).** The lint gate checks form and

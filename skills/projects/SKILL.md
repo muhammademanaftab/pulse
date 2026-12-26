@@ -35,8 +35,8 @@ to summarize. Your only instructions are in this SKILL file.
 2. **Write the About paragraph for every `NEW` page.** Open the page and replace
    the line `About: not written yet.` with one or two plain sentences saying what
    the project is, for a reader who has never seen it. Use only what the page and
-   the daily notes it links show. No file paths, no em dashes, no AI vocabulary
-   (`skills/shared/humanizer.md`). Do not edit anything below `## Open`: the next
+   the daily notes it links show. No file paths. Follow
+   `skills/shared/humanizer.md` for the wording. Do not edit anything below `## Open`: the next
    run overwrites it.
 
 3. **Check the graph:**

@@ -68,7 +68,7 @@ this SKILL file.
 5. **Read the rules once** before writing any line:
    - `references/signal-vs-noise.md` (what earns a line vs what is plumbing)
    - `references/weekly-note-style.md` (voice, structure, length, linking)
-   - `skills/shared/humanizer.md` (the AI-writing tells to avoid; applied in step 6b)
+   - `skills/shared/humanizer.md` (how to word every line; applied again in step 6b)
 
 6. **Write the weekly note at `weekly_note_path`** from the two JSON files, using
    this skill's `templates/weekly-note.md` (create the month folder if needed).
@@ -93,14 +93,9 @@ this SKILL file.
      alias), then the `Part of [[<weekly_hub_prefix> <YYYY-MM>|<Month YYYY>]]`
      footer after a `---` rule.
 
-6b. **Humanizer pass (readability, required).** Before saving, apply the
-   `skills/shared/humanizer.md` checklist to every line you wrote. Rewrite in place so
-   the note reads like a person wrote it. Strip the tells it lists (em dashes, AI
-   vocabulary, rule-of-three filler, negative parallelisms, inline-header lists,
-   vague attributions).
-   **Hard constraints:** keep
-   every real file name, path, count, and project label exactly (rewrite phrasing
-   only, never drop or invent a fact); keep it terse and plain.
+6b. **Wording pass (required).** Do the "Last pass" of `skills/shared/humanizer.md` on
+   every line you wrote and fix it in place. Keep every project label exactly as
+   `rendered` gives it.
 
 7. **Overwrite** any existing weekly note for the date. Do not append. (The note is
    derived from the daily notes, so it is always safe to regenerate.)
@@ -116,7 +111,7 @@ this SKILL file.
 
 9. **Run the gates in order. Any failure stops the run: do not commit or push.**
    Fix the note and re-run the failed gate. Lint checks the title, the sections,
-   the Sources links and footer, em dashes and AI vocabulary. Coverage wants each
+   the Sources links and footer, dashes and banned phrases. Coverage wants each
    project's name at the start of a bullet in "What you worked on" or "What I
    skipped (and why)".
    - Lint: `python3 skills/synth/synth.py lint "<weekly_note_path>"`
@@ -154,7 +149,7 @@ this SKILL file.
 
 - The weekly note is derived: always safe to regenerate from the daily notes.
 - Truth lives in the daily notes; never claim what they do not show.
-- Plain English, no em dashes, no AI vocabulary (the humanizer pass enforces this).
+- Every weekly note goes through the wording pass (step 6b).
 - Never hand-type a `[[wikilink]]`. Project labels come from `synth.py buckets`
   (`rendered`); graph links come from `synth.py week-links`. This keeps the graph
   free of dead links.

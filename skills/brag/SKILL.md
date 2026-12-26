@@ -27,7 +27,8 @@ Never change source notes, commit, push, send or publish the document.
    they may describe work outside the requested period. Project pages are used
    only to check whether a project heading may link to an existing page.
 
-2. Write the draft to `<tmp>/draft.md` (UTF-8). Start with
+2. Read `skills/shared/humanizer.md` and follow it for the wording. Write the draft
+   to `<tmp>/draft.md` (UTF-8). Start with
    `# Brag document: YYYY-MM-DD to YYYY-MM-DD`, using the resolved range. For
    each project with supported accomplishments, add `## ` followed by its exact
    `rendered` label. Under it, use any applicable headings in this order:
@@ -42,9 +43,8 @@ Never change source notes, commit, push, send or publish the document.
    from that project's entries. When a bullet needs more context, open that note
    at its `path` inside `notes_repo_dir`.
    Combine repeated work without double-counting results, citing every note
-   needed to support the combined claim. Preserve uncertainty and attribution;
-   do not turn team work into sole credit. Never invent metrics, impact, reasons,
-   seniority or completed work. Omit unsupported categories and projects.
+   needed to support the combined claim. Never claim seniority the notes do not
+   show. Omit unsupported categories and projects.
 
    If no supported accomplishments exist, write only the title, a blank line
    and `No supported accomplishments recorded for this period.` Show that in the
@@ -53,9 +53,8 @@ Never change source notes, commit, push, send or publish the document.
    the notes, not whether the user accomplished anything. Tell the user how many
    source notes were available so missing history is clear.
 
-3. Read `skills/shared/humanizer.md` for tone. Keep the draft factual and plain.
-   Exclude credentials, internal hostnames and private conversations. Include
-   personal or client details only if needed for this private draft. Before any
+3. Do the guide's "Last pass" on the draft. Exclude credentials, internal
+   hostnames and private conversations. Include personal or client details only if needed for this private draft. Before any
    later sharing, the user should review it for its intended audience.
 
 4. Check the draft:

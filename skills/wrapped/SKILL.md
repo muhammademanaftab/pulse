@@ -75,8 +75,8 @@ in the period. The observations carry evidence for checking those claims; their
 
 ## Write and check the draft
 
-Read `skills/shared/humanizer.md` before writing. Use plain English, no hype,
-no em dashes, no invented impact and no estimates of time from day counts.
+Read `skills/shared/humanizer.md` before writing and follow it. Never estimate time
+from day counts.
 
 1. Title the note `# Pulse Wrapped: <period>`. Add frontmatter for `since`,
    `until`, `notes_scanned`, and `tags: [pulse, wrapped]`.
@@ -85,16 +85,15 @@ no em dashes, no invented impact and no estimates of time from day counts.
    Explain that this is recorded activity, not tracked hours.
 3. Under `## Highlights`, select three to five distinct outcomes when the
    evidence supports that many. Use fewer if it does not. Read each selected
-   daily note for context, preserve uncertainty, status and attribution, and
-   end every highlight with its supplied citation. Do not turn an open PR or
-   local test into shipped work. Selection is editorial, never a script score.
+   daily note for context, and end every highlight with its supplied citation.
+   Selection is editorial, never a script score.
 4. Under `## Open loops`, use the observation labels above and their limits.
    Any concrete item mentioned must carry its observation's source citation.
 5. Under `## Sources`, include the supplied citations for every scanned note.
    Use plain project names in prose; do not invent project wikilinks.
 6. Compare every number against the JSON and every highlight against its source
    note. Remove unsupported claims, repeated highlights and sensitive details
-   the user did not want in the draft. Apply the humanizer guide.
+   the user did not want in the draft. Do the guide's "Last pass".
 
 Save only to `wrapped_note_path`, creating its parent folder when needed. The
 path defaults to `Pulse/Wrapped/YYYY-MM.md` or `Pulse/Wrapped/YYYY.md`.
