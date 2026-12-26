@@ -379,6 +379,64 @@ def test_uninstall_removes_pulse_rules_skill():
         assert not rules.exists()
 
 
+def test_settings_keep_their_symlink_and_mode():
+    with installation() as root:
+        real = root / "dotfiles" / "claude.json"
+        write(real, json.dumps({"theme": "dark"}))
+        real.chmod(0o640)
+        mode = real.stat().st_mode
+        Path(setup.CLAUDE_DIR).mkdir(parents=True)
+        try:
+            Path(setup.SETTINGS).symlink_to(real)
+        except OSError:
+            if os.name == "nt":
+                return
+            raise
+        install_hook()
+        assert Path(setup.SETTINGS).is_symlink()
+        assert json.loads(real.read_text(encoding="utf-8"))["hooks"]["Stop"] == [our_group()]
+        assert real.stat().st_mode == mode
+        assert [p.name for p in real.parent.iterdir()] == ["claude.json"]
+
+
+def test_a_failed_settings_write_changes_nothing():
+    for broken in ("json.dump", "os.replace"):
+        with installation():
+            original = json.dumps({"theme": "dark"})
+            write(setup.SETTINGS, original)
+            with patch(broken, side_effect=OSError("disk full")), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    install_hook()
+                except SystemExit as error:
+                    assert error.code == 1, error.code
+                else:
+                    raise AssertionError("a failed write must stop install")
+            assert "disk full" in err.getvalue() and setup.SETTINGS in err.getvalue(), err.getvalue()
+            assert Path(setup.SETTINGS).read_text(encoding="utf-8") == original
+            assert sorted(p.name for p in Path(setup.CLAUDE_DIR).iterdir()) == [
+                "settings.json", "settings.json.bak"]
+
+
+def test_backup_holds_the_last_settings_without_pulse():
+    with installation((2, 1, 77)):
+        backup = Path(setup.SETTINGS + ".bak")
+        first = json.dumps({"theme": "dark"})
+        write(setup.SETTINGS, first)
+        assert "backup at" in install_hook()
+        assert backup.read_text(encoding="utf-8") == first
+        with patch.object(setup, "claude_version", lambda: (2, 1, 78)):
+            out = install_hook()
+        assert "added the StopFailure hook" in out and "kept the earlier backup" in out, out
+        assert backup.read_text(encoding="utf-8") == first
+        assert "kept the earlier backup" in uninstall()
+        assert backup.read_text(encoding="utf-8") == first
+        second = json.dumps({"theme": "light"})
+        write(setup.SETTINGS, second)
+        install_hook()
+        assert backup.read_text(encoding="utf-8") == second
+
+
 def run_installer(home, *args, config_dir=None):
     env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONIOENCODING": "utf-8"}
     env.pop("CLAUDE_CONFIG_DIR", None)

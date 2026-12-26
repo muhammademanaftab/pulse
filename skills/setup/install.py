@@ -24,6 +24,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 from urllib.request import Request, urlopen
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -142,14 +143,29 @@ def write_env(url: str, token: str) -> None:
 
 
 def save_settings(path: str, settings: dict) -> str:
-    backed_up = os.path.isfile(path)
-    if backed_up:
-        shutil.copy(path, path + ".bak")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(settings, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    return " (backup at settings.json.bak)" if backed_up else ""
+    backup, note, temp = path + ".bak", "", None
+    real = os.path.realpath(path)
+    try:
+        os.makedirs(os.path.dirname(real), exist_ok=True)
+        if os.path.isfile(path):
+            note = f" (kept the earlier backup at {backup})"
+            if not os.path.isfile(backup) or not any(
+                    map(our_hooks, read_settings(path).get("hooks", {}).values())):
+                shutil.copy(path, backup)
+                note = f" (backup at {backup})"
+        fd, temp = tempfile.mkstemp(prefix="settings.", suffix=".tmp", dir=os.path.dirname(real))
+        with open(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(settings, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        if os.path.isfile(real):
+            shutil.copymode(real, temp)
+        os.replace(temp, real)
+    except (OSError, ValueError) as e:
+        die(f"could not write {path} ({e}); it is unchanged.")
+    finally:
+        if temp and os.path.exists(temp):
+            os.unlink(temp)
+    return note
 
 
 def read_settings(path: str) -> dict:
