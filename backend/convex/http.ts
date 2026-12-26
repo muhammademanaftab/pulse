@@ -1,22 +1,39 @@
 import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { retentionDays } from "./retention";
 
 const http = httpRouter();
 
 const MAX_RANGE_MS = 35 * 24 * 60 * 60 * 1000;
+const MAX_TEXT_BYTES = 900_000;
 
-function unauthorized(): Response {
-  return new Response(JSON.stringify({ error: "unauthorized" }), {
-    status: 401,
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
     headers: { "Content-Type": "application/json" },
   });
 }
 
+const invalidIds = () => json({ error: "ids must be an array of row ids" }, 400);
+const unauthorized = () => json({ error: "unauthorized" }, 401);
+
+async function readObject(request: Request): Promise<Record<string, unknown> | null> {
+  const body = await request.json().catch(() => null);
+  return body && typeof body === "object" && !Array.isArray(body) ? body : null;
+}
+
+function text(value: unknown, maxLength?: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  return decoder.decode(encoder.encode(value.slice(0, maxLength)));
+}
+
 function timingSafeEqual(a: string, b: string): boolean {
-  const enc = new TextEncoder();
-  const ab = enc.encode(a);
-  const bb = enc.encode(b);
+  const ab = encoder.encode(a);
+  const bb = encoder.encode(b);
   let diff = ab.length ^ bb.length;
   const len = Math.max(ab.length, bb.length);
   for (let i = 0; i < len; i++) {
@@ -40,141 +57,64 @@ http.route({
   handler: httpAction(async (ctx, request) => {
     if (!authorize(request)) return unauthorized();
 
-    let body: any;
-    try {
-      body = await request.json();
-    } catch {
-      return new Response(JSON.stringify({ error: "invalid json" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
+    const body = await readObject(request);
+    if (!body) return json({ error: "body must be a JSON object" }, 400);
+
+    const message = text(body.message);
+    if (!message) return json({ error: "message must be a non-empty string" }, 400);
+
+    const sentTimestamp = typeof body.timestamp === "number" ? null : body.timestamp;
+    const timestamp = sentTimestamp ?? new Date().toISOString();
+    if (typeof timestamp !== "string" || Number.isNaN(Date.parse(timestamp))) {
+      return json({ error: "timestamp must be an ISO 8601 string" }, 400);
     }
 
-    const message = typeof body.message === "string" ? body.message : "";
-    if (!message) {
-      return new Response(JSON.stringify({ error: "message required" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    const responseText = typeof body.response === "string" ? body.response : "";
-    if (new TextEncoder().encode(message + responseText).length > 900_000) {
-      return new Response(JSON.stringify({ error: "payload too large" }), {
-        status: 413,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    const timestamp =
-      typeof body.timestamp === "string" ? body.timestamp : new Date().toISOString();
-    const ts = Date.parse(timestamp);
-
-    const id = await ctx.runMutation(internal.prompts.insert, {
-      username: body.username ?? undefined,
-      eventId:
-        typeof body.event_id === "string"
-          ? body.event_id
-          : typeof body.eventId === "string"
-            ? body.eventId
-            : undefined,
+    const row = {
+      username: text(body.username),
+      eventId: text(body.event_id) ?? text(body.eventId),
       message,
-      response: body.response ?? undefined,
+      response: text(body.response),
       timestamp,
-      ts: Number.isFinite(ts) ? ts : Date.now(),
-      project: typeof body.project === "string" ? body.project : "unknown",
-      projectPath:
-        typeof body.project_path === "string"
-          ? body.project_path
-          : typeof body.projectPath === "string"
-            ? body.projectPath
-            : "",
-      sessionId:
-        typeof body.session_id === "string"
-          ? body.session_id
-          : typeof body.sessionId === "string"
-            ? body.sessionId
-            : "",
-      model: body.model ?? undefined,
-      source: typeof body.source === "string" ? body.source.slice(0, 64) : undefined,
-    });
+      ts: Date.parse(timestamp),
+      project: text(body.project) ?? "unknown",
+      projectPath: text(body.project_path) ?? text(body.projectPath) ?? "",
+      sessionId: text(body.session_id) ?? text(body.sessionId) ?? "",
+      model: text(body.model),
+      source: text(body.source, 64),
+    };
+    if (encoder.encode(Object.values(row).join("")).length > MAX_TEXT_BYTES) {
+      return json({ error: "payload too large" }, 413);
+    }
 
-    return new Response(JSON.stringify({ ok: true, id }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
+    const id = await ctx.runMutation(internal.prompts.upsert, row);
+    return json({ ok: true, id });
   }),
 });
 
-http.route({
-  path: "/unprocessed",
-  method: "GET",
-  handler: httpAction(async (ctx, request) => {
+const listRows = (onlyUnprocessed: boolean) =>
+  httpAction(async (ctx, request) => {
     if (!authorize(request)) return unauthorized();
 
     const url = new URL(request.url);
-    const startTs = Number(url.searchParams.get("startTs"));
-    const endTs = Number(url.searchParams.get("endTs"));
+    const startTs = Number(url.searchParams.get("startTs") || NaN);
+    const endTs = Number(url.searchParams.get("endTs") || NaN);
     if (!Number.isFinite(startTs) || !Number.isFinite(endTs) || endTs <= startTs) {
-      return new Response(
-        JSON.stringify({ error: "startTs and endTs (ms) required, endTs > startTs" }),
-        { status: 400, headers: { "Content-Type": "application/json" } },
-      );
+      return json({ error: "startTs and endTs (ms) required, endTs > startTs" }, 400);
     }
     if (endTs - startTs > MAX_RANGE_MS) {
-      return new Response(
-        JSON.stringify({ error: "range too large (max 35 days)" }),
-        { status: 400, headers: { "Content-Type": "application/json" } },
-      );
+      return json({ error: "range too large (max 35 days)" }, 400);
     }
 
     const rows = await ctx.runQuery(internal.prompts.listInRange, {
       startTs,
       endTs,
-      onlyUnprocessed: true,
+      onlyUnprocessed,
     });
+    return json({ rows, retentionDays: retentionDays() });
+  });
 
-    return new Response(JSON.stringify({ rows }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  }),
-});
-
-http.route({
-  path: "/all",
-  method: "GET",
-  handler: httpAction(async (ctx, request) => {
-    if (!authorize(request)) return unauthorized();
-
-    const url = new URL(request.url);
-    const startTs = Number(url.searchParams.get("startTs"));
-    const endTs = Number(url.searchParams.get("endTs"));
-    if (!Number.isFinite(startTs) || !Number.isFinite(endTs) || endTs <= startTs) {
-      return new Response(
-        JSON.stringify({ error: "startTs and endTs (ms) required, endTs > startTs" }),
-        { status: 400, headers: { "Content-Type": "application/json" } },
-      );
-    }
-    if (endTs - startTs > MAX_RANGE_MS) {
-      return new Response(
-        JSON.stringify({ error: "range too large (max 35 days)" }),
-        { status: 400, headers: { "Content-Type": "application/json" } },
-      );
-    }
-
-    const rows = await ctx.runQuery(internal.prompts.listInRange, {
-      startTs,
-      endTs,
-      onlyUnprocessed: false,
-    });
-
-    return new Response(JSON.stringify({ rows }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  }),
-});
+http.route({ path: "/unprocessed", method: "GET", handler: listRows(true) });
+http.route({ path: "/all", method: "GET", handler: listRows(false) });
 
 http.route({
   path: "/mark-processed",
@@ -182,35 +122,18 @@ http.route({
   handler: httpAction(async (ctx, request) => {
     if (!authorize(request)) return unauthorized();
 
-    let body: any;
-    try {
-      body = await request.json();
-    } catch {
-      return new Response(JSON.stringify({ error: "invalid json" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
+    const body = await readObject(request);
+    if (!body) return json({ error: "body must be a JSON object" }, 400);
 
-    const ids = Array.isArray(body.ids) ? body.ids : null;
-    if (!ids) {
-      return new Response(JSON.stringify({ error: "ids array required" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
+    const ids = body.ids;
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return invalidIds();
     if (ids.length > 500) {
-      return new Response(
-        JSON.stringify({ error: "too many ids (max 500 per call)" }),
-        { status: 400, headers: { "Content-Type": "application/json" } },
-      );
+      return json({ error: "too many ids (max 500 per call)" }, 400);
     }
 
     const result = await ctx.runMutation(internal.prompts.markProcessed, { ids });
-    return new Response(JSON.stringify({ ok: true, ...result }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
+    if (!result) return invalidIds();
+    return json({ ok: true, ...result });
   }),
 });
 

@@ -6,9 +6,18 @@
   "description": "Pulse capture backend: a Convex deployment that stores Claude Code prompts. Deployed per-user by skills/setup/install.py.",
   "scripts": {
     "dev": "convex dev",
-    "deploy": "convex deploy"
+    "deploy": "convex deploy",
+    "typecheck": "convex codegen --system-udfs --init --typecheck enable",
+    "test": "npm run typecheck && vitest run"
   },
   "dependencies": {
     "convex": "^1.52.0"
+  },
+  "devDependencies": {
+    "@edge-runtime/vm": "5.0.0",
+    "@types/node": "26.6.12",
+    "convex-test": "0.0.76",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
   }
 }
