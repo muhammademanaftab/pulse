@@ -582,6 +582,14 @@ def test_check_links_finds_images_and_other_attachments():
         assert f"DEAD LINK  [[{os.path.basename(missing)}]]" in errors, errors
 
 
+def test_check_links_does_not_take_a_file_without_an_extension_for_a_page():
+    files = {"Pulse/Daily/a.md": "[[web]] [[x/web]] [[a]]\n", "x/web": "x", "LICENSE": "x"}
+    errors = link_errors(files)
+    assert "DEAD LINK  [[web]]" in errors and "DEAD LINK  [[x/web]]" in errors, errors
+    assert "DEAD LINK  [[LICENSE]]" in link_errors({**files, "Pulse/Daily/a.md": "[[LICENSE]] [[a]]\n"})
+    assert link_errors({**files, "Pulse/Projects/web.md": "x", "x/web.md": "x"}) == ""
+
+
 def test_labels_are_cleaned_and_a_bad_date_is_a_clean_error():
     assert dg.clean_label('say "hi" a*b') == "say hi a b"
     assert dg.clean_label("client/server: v2") == "client server v2"

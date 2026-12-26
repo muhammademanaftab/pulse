@@ -524,7 +524,7 @@ def cmd_check_links(args) -> int:
 
     def resolve(target: str):
         t = target.replace("\\", "").strip()
-        names = (f"{t}.md", t)
+        names = [f"{t}.md"] + ([t] if os.path.splitext(t)[1] else [])
         return next((index[key] for key in (*names, *map(fold_name, names)) if key in index),
                     next((name for name in names if os.path.isfile(os.path.join(vault, name))), None))
 
