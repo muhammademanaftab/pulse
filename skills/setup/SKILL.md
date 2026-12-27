@@ -1,14 +1,19 @@
 ---
 name: setup
-description: First-time setup for Pulse. Use when the user says "set up pulse", "install pulse", "connect pulse", or asks to start capturing their Claude Code sessions. Drives the whole setup; the user only does the Convex browser login and the claude.ai routine UI.
+description: First-time setup for Pulse. Use when the user says "set up pulse", "install pulse", "connect pulse", asks to start capturing their Claude Code sessions, or says "uninstall pulse". Drives the whole setup; the user only does the Convex browser login and the claude.ai routine UI.
 ---
 
 # Pulse setup (agent-driven)
 
+Installed as a plugin, the relative file paths below start at `${CLAUDE_PLUGIN_ROOT}`.
+
 Take the user from a fresh clone to: capture live, daily notes configured, a first
 note produced, and (optionally) a nightly routine. You run the mechanical work via
 `skills/setup/install.py`; never hand-edit the user's `settings.json` or `config.yaml`.
-Run everything from the repo root. Do the phases in order.
+Run everything from the repo root (as a plugin: `cd` into `${CLAUDE_PLUGIN_ROOT}` first). Do the phases in order.
+
+To uninstall, run only `python3 skills/setup/install.py uninstall`, tell the user what it
+printed, and stop.
 
 ## Phase 1: Capture
 
@@ -74,7 +79,8 @@ Run everything from the repo root. Do the phases in order.
    them plainly: notes appear once they've used Claude Code, and they can run the
    digest later. Do not treat this as an error.
 
-6. Install the recall skill, so they can ask about past work from any project
+6. As a plugin, skip the installs in this step: the user already has every skill as
+   `/pulse:<name>`. From a clone, install the recall skill, so they can ask about past work from any project
    ("when did I fix the alert bug?") with `/pulse-recall`:
 
    ```bash

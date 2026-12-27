@@ -1,0 +1,14 @@
+{
+  "name": "pulse",
+  "displayName": "Pulse",
+  "version": "0.5.0",
+  "description": "Records your Claude Code sessions to a database you own and writes daily notes you can open in Obsidian.",
+  "author": {
+    "name": "Muhammad Eman Aftab",
+    "url": "https://github.com/muhammademanaftab"
+  },
+  "homepage": "https://github.com/muhammademanaftab/pulse",
+  "repository": "https://github.com/muhammademanaftab/pulse",
+  "license": "MIT",
+  "keywords": ["memory", "obsidian", "daily-notes", "work-journal"]
+}

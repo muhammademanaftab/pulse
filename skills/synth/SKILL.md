@@ -7,6 +7,8 @@ argument-hint: "[week-end date: YYYY-MM-DD (a Sunday), default the most recent c
 
 # Synth (L4): a week of daily notes to one weekly note
 
+Installed as a plugin, the relative file paths below start at `${CLAUDE_PLUGIN_ROOT}`.
+
 Read the past 7 days of daily notes the digest already wrote (in the user's notes
 repo) and turn them into one Obsidian-style weekly note. The weekly note is fully
 derived from the daily notes, so this regenerates and overwrites it each run. The
