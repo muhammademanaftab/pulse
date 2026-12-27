@@ -2,9 +2,11 @@
 
 A memory layer for your work with Claude Code. It quietly remembers every session and turns it into a knowledge base you own.
 
-![A sample Pulse vault: six months of daily and project notes, shown as an Obsidian graph](assets/graph.png)
+![Pulse records a week of Claude Code prompts, writes a note every night and a recap every week, and answers a question about past work](assets/demo.gif)
 
-*Every session becomes a linked note. Over months it builds a connected map of what you have built. This is a sample vault, shown as an Obsidian graph.*
+```
+/plugin install pulse --marketplace muhammademanaftab/pulse
+```
 
 You finish a week of building and most of it is already gone. What did I ship on Tuesday? Why did I redo that whole feature? It is buried in old chat history you will never scroll through again.
 
@@ -52,6 +54,10 @@ Made the app open much faster, fixed a bug that was dropping some notifications,
 - [ ] Load test the fix before turning it on for everyone. (Notifications, since Jun 2)
 - [x] Pick a session length. (Web App, since May 29, done Jun 2)
 ```
+
+![A sample Pulse vault: six months of daily and project notes, shown as an Obsidian graph](assets/graph.png)
+
+*Every session becomes a linked note. Over months it builds a connected map of what you have built. This is a sample vault, shown as an Obsidian graph.*
 
 ## More than a journal
 
