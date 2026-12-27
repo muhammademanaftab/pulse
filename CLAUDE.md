@@ -14,11 +14,13 @@ genericized public extraction of a private agent pipeline.
 
 Built by Muhammad Eman Aftab (GitHub: muhammademanaftab). Solo project.
 
-## Architecture (Convex-backed; NOT a Claude Code plugin)
+## Architecture (Convex-backed)
 
-This is deliberately not packaged as a plugin. Distribution is "clone the repo +
-run a setup script" (capture) and "a cloud routine that clones the repo and runs the
-digest SKILL" (notes), matching how Eman actually runs it.
+Distribution is the plugin or a clone of the repo, both followed by the setup script
+(capture), and "a cloud routine that clones the repo and runs the digest SKILL" (notes).
+The repo root is the plugin and its own marketplace (`.claude-plugin/`). The capture hook is
+still installed by `install.py`, not by the plugin. Raise `version` in `plugin.json` with
+every release.
 
 - **Capture (L0):** `skills/setup/capture.py` runs as a `Stop` hook (and `StopFailure`, for
   turns that end in an API error while the session stays open, on Claude Code 2.1.78 or

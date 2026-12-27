@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # Turn Pulse rules into project instructions
 
+Installed as a plugin, the relative file paths below start at `${CLAUDE_PLUGIN_ROOT}`.
+
 Only run when explicitly invoked by the user.
 
 1. Run `python3 skills/rules/rules.py` and inspect its JSON output. Stop on errors.

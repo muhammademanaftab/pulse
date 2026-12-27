@@ -5,6 +5,8 @@ description: Draft a short team standup from the latest completed Pulse daily no
 
 # Standup: a daily note to a team update
 
+Installed as a plugin, the relative file paths below start at `${CLAUDE_PLUGIN_ROOT}`.
+
 Read one daily note and draft a short update the user can review and paste into a
 team chat. Never send, schedule or publish the draft. Never edit the source notes.
 

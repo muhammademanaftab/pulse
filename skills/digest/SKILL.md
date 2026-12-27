@@ -7,6 +7,8 @@ argument-hint: "[date: YYYY-MM-DD | yesterday | today | pending, default yesterd
 
 # Digest (L3): captured rows to an Obsidian daily note
 
+Installed as a plugin, the relative file paths below start at `${CLAUDE_PLUGIN_ROOT}`.
+
 Turn one day's captured rows (from the user's Convex deployment) into an
 Obsidian-style daily note in the user's notes git repo. The note is fully derived
 from the event log, so this regenerates and overwrites it each run. The raw rows

@@ -118,18 +118,26 @@ tests/           run with python3 tests/test_<name>.py
 
 ## Setup
 
-Clone the repo and ask Claude to set it up:
+Install the plugin in Claude Code (2.1.275 or newer):
+
+```
+/plugin install pulse --marketplace muhammademanaftab/pulse
+```
+
+Then say **"set up pulse"**.
+
+Or clone the repo and ask Claude to set it up:
 
 ```
 git clone https://github.com/muhammademanaftab/pulse.git
 cd pulse
 ```
 
-Then, in Claude Code, say **"set up pulse"**. Claude follows the runbook
+Either way, Claude follows the runbook
 ([skills/setup/SKILL.md](skills/setup/SKILL.md)) and walks you through three steps:
 
 1. **Capture:** deploys your Convex backend, stores your credentials, wires the hook. You log in to Convex in your browser once, when Claude asks.
-2. **Daily notes:** Claude asks where your notes should live (it can create `~/pulse-notes`, or use a path you give), writes the config for you, shows you a first note, and installs `/pulse-recall`.
+2. **Daily notes:** Claude asks where your notes should live (it can create `~/pulse-notes`, or use a path you give), writes the config for you, shows you a first note, and installs `/pulse-recall` (the plugin already has it as `/pulse:recall`).
 3. **Nightly routine (optional):** Claude walks you through the cloud routine so notes build every night on their own.
 
 If you would rather run the mechanical parts yourself:
@@ -145,7 +153,9 @@ that ends in one is usually missing.
 
 ### On-demand skills
 
-Install the ones you want, then use them in Claude Code from any folder:
+The plugin already has them all, with a colon: `/pulse:recall`, `/pulse:standup` and so on.
+
+From a clone, install the ones you want, then use them in Claude Code from any folder:
 
 ```
 python3 skills/setup/install.py recall      # /pulse-recall
@@ -169,6 +179,10 @@ Upgrading and uninstalling do not replace it.
 If Pulse v0.3.3 or older made the backup, it may already contain Pulse's hook.
 
 ## Upgrade
+
+With the plugin, run `claude plugin update pulse@eman` in your terminal, restart
+Claude Code and say "set up pulse" again. It asks for the Convex login again: choose the
+existing project.
 
 From your clone, run:
 
@@ -202,7 +216,11 @@ Monday, a few hours after the digest. See
 
 ## Uninstall
 
-From this clone, run:
+With the plugin, first ask Claude to "uninstall pulse", then run
+`claude plugin uninstall pulse@eman` in your terminal. Removing only the plugin
+leaves the capture hook on.
+
+From a clone, run:
 
 ```
 python3 skills/setup/install.py uninstall

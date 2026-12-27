@@ -7,6 +7,8 @@ argument-hint: "[--month YYYY-MM | --year YYYY, default the previous completed m
 
 # Wrapped: a month or year in review
 
+Installed as a plugin, the relative file paths below start at `${CLAUDE_PLUGIN_ROOT}`.
+
 Read the daily notes and write one private review draft. The script only reads
 files and prints counts and evidence as JSON. It makes no network calls, uses
 no LLM and writes nothing. These instructions turn its output into a note.
