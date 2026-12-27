@@ -7,6 +7,8 @@ argument-hint: "[week-end date: YYYY-MM-DD (a Sunday), default the most recent c
 
 # Posts: a week of notes to post drafts
 
+Installed as a plugin, the relative file paths below start at `${CLAUDE_PLUGIN_ROOT}`.
+
 Read the weekly note the synth wrote (plus the week's daily notes and project
 pages for detail) and write one drafts file with a LinkedIn post, an X thread and
 a devlog.

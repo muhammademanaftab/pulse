@@ -7,6 +7,8 @@ argument-hint: "[--since YYYY-MM-DD --until YYYY-MM-DD] [--format markdown|json|
 
 # Estimated timesheet
 
+Installed as a plugin, the relative file paths below start at `${CLAUDE_PLUGIN_ROOT}`.
+
 Run:
 
 ```bash

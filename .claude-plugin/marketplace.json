@@ -1,0 +1,13 @@
+{
+  "name": "eman",
+  "owner": {
+    "name": "Muhammad Eman Aftab"
+  },
+  "description": "Pulse, a memory layer for your Claude Code work.",
+  "plugins": [
+    {
+      "name": "pulse",
+      "source": "./"
+    }
+  ]
+}

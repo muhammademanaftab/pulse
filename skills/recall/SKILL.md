@@ -6,6 +6,8 @@ argument-hint: "[your question]"
 
 # Recall: answer from the notes
 
+Installed as a plugin, the relative file paths below start at `${CLAUDE_PLUGIN_ROOT}`.
+
 Answer a question about past work using only the user's Pulse daily notes and
 project pages. Every answer names the date and the note it came from.
 

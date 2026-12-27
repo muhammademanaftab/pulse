@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # Projects: one page per project
 
+Installed as a plugin, the relative file paths below start at `${CLAUDE_PLUGIN_ROOT}`.
+
 Each project the daily notes mention gets a page at `<projects_dir>/<Project>.md`.
 The page is derived from the daily notes and rewritten on every run. Only the
 About paragraph (between the title and `## Open`) is kept as written.
