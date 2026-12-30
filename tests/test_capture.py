@@ -780,6 +780,42 @@ def test_ignored_turn_never_reads_transcript_or_sends_event():
             logged.assert_called_once_with(f"skipping ignored folder: {os.path.basename(root)!r}")
 
 
+def test_turn_that_started_or_worked_in_an_ignored_folder_is_skipped():
+    def at(folder, entry):
+        return {**entry, "cwd": folder}
+
+    def capture_from(root, entries, prompt_id="p2"):
+        transcript = write_transcript(entries)
+        hook = {"cwd": os.path.join(root, "open"), "session_id": "s", "transcript_path": transcript,
+                "prompt_id": prompt_id}
+        try:
+            with patch.object(cap, "get_git_info", return_value=("project", "user")):
+                return cap.capture("claude-code", hook)
+        finally:
+            os.unlink(transcript)
+
+    done = assistant([text("done")])
+    with tempfile.TemporaryDirectory() as root:
+        ignore, private, public = (os.path.join(root, name) for name in ("ignore", "private", "open"))
+        nested = os.path.join(private, "nested")
+        started = [at(private, typed("one", "p1")), at(private, done), at(public, typed("two", "p2")), at(public, done)]
+        visited = [at(public, typed("two", "p2")), at(nested, assistant([text("looking")])), at(public, done)]
+        earlier = [at(public, typed("one", "p1")), at(private, done), at(public, typed("two", "p2")), at(public, done)]
+        later = [at(public, typed("two", "p2")), at(public, done), at(private, typed("three", "p3")), at(private, done)]
+        unrecorded = [typed("two", "p2"), {**done, "cwd": None}]
+        with patch.object(cap, "IGNORE_FILE", ignore), patch.object(cap, "log") as logged:
+            for entries in (started, visited, earlier, later, unrecorded):
+                assert capture_from(root, entries)["message"] == "two", entries
+            with open(ignore, "w", encoding="utf-8") as f:
+                f.write(private + "\n")
+            logged.reset_mock()
+            for entries, name in ((started, "private"), (visited, "nested")):
+                assert capture_from(root, entries) is None, entries
+                assert logged.call_args.args == (f"skipping ignored folder: {name!r}",), logged.call_args
+            for entries in (earlier, later, unrecorded):
+                assert capture_from(root, entries)["message"] == "two", entries
+
+
 def test_unlisted_turn_still_captures():
     with tempfile.TemporaryDirectory() as root:
         transcript = os.path.join(root, "transcript.jsonl")

@@ -98,7 +98,13 @@ Each folder and its descendants are excluded. A name prefix alone does not
 match (`~/work` does not exclude `~/work-notes`). Paths are normalized and
 symlink aliases resolve to the same folder.
 
-The hook checks this list before accessing a transcript or sending an event.
+The hook checks the folder the session is in when the turn ends before it accesses the
+transcript. It then checks the folder the session started in and the folders the turn
+worked in, which Claude Code writes in the transcript, before it saves or sends anything.
+If any of them is excluded, the turn is skipped. When a session started elsewhere, only
+the turns that worked in an excluded folder are skipped, so a later turn can still
+mention that work. A turn that only reads a file in an excluded folder, or enters one
+inside a single shell command, is not recognised.
 A skipped turn logs only the folder name, without any session content. A missing
 or empty list keeps capture enabled. If the list cannot be read, contains invalid
 UTF-8 or has a non-absolute path, capture is skipped until the list is fixed; the
@@ -106,7 +112,8 @@ log records a generic configuration error. Changes to this file take effect on
 the next hook invocation. After upgrading Pulse, re-run capture setup to update
 the installed hook. Previously captured events and notes are not deleted. An unsent
 turn in `~/.pulse/outbox/` from a folder you have since added is deleted, not sent,
-when the hook next works through the outbox; until then the file stays on disk.
+when the hook next works through the outbox; until then the file stays on disk. For
+these waiting turns only the folder each one ended in is checked.
 
 ## Exclude one turn
 
