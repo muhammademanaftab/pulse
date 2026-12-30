@@ -585,6 +585,27 @@ def test_env_says_whether_the_backend_updates_turns():
                 assert Path(setup.ENV_FILE).read_text(encoding="utf-8") == content
 
 
+def test_env_is_private_before_it_holds_the_token():
+    real_chmod = os.chmod
+    for existing in (None, "CONVEX_TOKEN=older-token\n"):
+        texts = []
+
+        def chmod(path, mode):
+            texts.append(Path(path).read_text(encoding="utf-8"))
+            real_chmod(path, mode)
+
+        with installation():
+            if existing:
+                write(setup.ENV_FILE, existing)
+                real_chmod(setup.ENV_FILE, 0o644)
+            with patch.object(setup.os, "chmod", chmod), contextlib.redirect_stdout(io.StringIO()):
+                setup.write_env("https://a.convex.site", "fake-token", False)
+            assert not any("fake-token" in text for text in texts), texts
+            assert "CONVEX_TOKEN=fake-token\n" in Path(setup.ENV_FILE).read_text(encoding="utf-8")
+            if os.name != "nt":
+                assert os.stat(setup.ENV_FILE).st_mode & 0o777 == 0o600
+
+
 def test_capture_setup_checks_the_backend_before_writing_env():
     for updates, line in ((True, "stays one row"), (False, "README")):
         with installation(), fake_backend(updates) as url, \

@@ -189,13 +189,14 @@ def write_env(url: str, token: str, updates: bool) -> None:
     content = f"CONVEX_URL={url}\nCONVEX_TOKEN={token}\n"
     if updates:
         content += "CONVEX_UPDATES_TURNS=1\n"
-    if os.path.isfile(ENV_FILE) and open(ENV_FILE, encoding="utf-8").read() == content:
+    if os.path.isfile(ENV_FILE):
         os.chmod(ENV_FILE, 0o600)
-        print(f"4. Credentials already current at {ENV_FILE}")
-        return
-    with open(ENV_FILE, "w", encoding="utf-8", newline="\n") as f:
+        if open(ENV_FILE, encoding="utf-8").read() == content:
+            print(f"4. Credentials already current at {ENV_FILE}")
+            return
+    fd = os.open(ENV_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with open(fd, "w", encoding="utf-8", newline="\n") as f:
         f.write(content)
-    os.chmod(ENV_FILE, 0o600)
     print(f"4. Wrote credentials to {ENV_FILE}")
 
 
