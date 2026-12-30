@@ -21,6 +21,7 @@ from common import (  # noqa: E402
     list_dated_notes,
     load_labels,
     notes_repo_dir,
+    notes_repo_error,
     parse_note,
     pulse_home,
     read_note,
@@ -74,6 +75,9 @@ def collect(project_dir: Optional[str] = None) -> dict:
     project = digest_label(start_dir, folder, labels)
 
     repo = notes_repo_dir(cfg)
+    error = notes_repo_error(repo)
+    if error:
+        raise RulesError(error)
     if not repo:
         raise RulesError(
             "Pulse notes repository is not configured. Set notes_repo in "
