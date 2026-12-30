@@ -608,6 +608,20 @@ def run_installer(home, *args, config_dir=None):
     return done.stdout
 
 
+def test_notes_setup_keeps_one_timezone_when_the_config_starts_with_a_bom():
+    with tempfile.TemporaryDirectory() as home:
+        pulse = Path(home) / ".pulse"
+        pulse.mkdir()
+        config = pulse / "config.yaml"
+        config.write_bytes(b"\xef\xbb\xbf" + b'timezone: Europe/Madrid\nnotes_repo: "/old/notes"\n')
+        run_installer(home, "notes", "--repo", "notes", "--create")
+        second = run_installer(home, "notes", "--repo", "notes", "--create")
+        text = config.read_text(encoding="utf-8")
+        lines = [line for line in text.splitlines() if line.startswith("timezone:")]
+        assert lines == ["timezone: Europe/Madrid"], text
+        assert "config already current" in second, second
+
+
 def test_claude_config_dir_is_where_skills_are_installed():
     for value, folder in (("~/my claude", "my claude"), ("", ".claude"), (None, ".claude")):
         with tempfile.TemporaryDirectory() as home:

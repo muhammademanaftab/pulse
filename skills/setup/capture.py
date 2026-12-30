@@ -252,7 +252,7 @@ def normalized_folder(folder: str) -> str:
 
 def read_ignore_list() -> list[str]:
     try:
-        with open(IGNORE_FILE, encoding="utf-8") as f:
+        with open(IGNORE_FILE, encoding="utf-8-sig") as f:
             folders = [line.strip() for line in f
                        if line.strip() and not line.lstrip().startswith("#")]
     except FileNotFoundError:
@@ -293,7 +293,7 @@ def load_env() -> tuple[str | None, str | None, bool]:
     url = token = None
     updates_turns = False
     try:
-        with open(ENV_FILE, encoding="utf-8") as f:
+        with open(ENV_FILE, encoding="utf-8-sig") as f:
             for line in f:
                 line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:

@@ -637,6 +637,16 @@ def test_load_env_refuses_http():
         cap.ENV_FILE, cap.LOG_FILE = old_env, old_log
 
 
+def test_load_env_reads_a_file_that_starts_with_a_bom():
+    with tempfile.TemporaryDirectory() as env_dir:
+        env_path = os.path.join(env_dir, ".env")
+        content = "CONVEX_URL=https://example.invalid\nCONVEX_TOKEN=fake\nCONVEX_UPDATES_TURNS=1\n"
+        with open(env_path, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + content.encode("utf-8"))
+        with patch.object(cap, "ENV_FILE", env_path), patch.object(cap, "log"):
+            assert cap.load_env() == ("https://example.invalid", "fake", True)
+
+
 def test_event_id_stable_across_refires():
     a = cap.make_event_id("sess-1", "do the thing", "did the thing")
     b = cap.make_event_id("sess-1", "do the thing", "did the thing")
@@ -721,6 +731,19 @@ def test_missing_or_empty_ignore_list_allows_capture():
                     f.write(text)
                 assert not cap.is_ignored_folder(root)
             logged.assert_not_called()
+
+
+def test_ignore_file_with_a_bom_skips_only_the_listed_folders():
+    with tempfile.TemporaryDirectory() as root:
+        ignore = os.path.join(root, "ignore")
+        private = os.path.join(root, "private")
+        with open(ignore, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + ("# Private projects\n" + private + os.sep + "\n").encode("utf-8"))
+        with patch.object(cap, "IGNORE_FILE", ignore), patch.object(cap, "log"):
+            assert cap.is_ignored_folder(private)
+            assert cap.is_ignored_folder(os.path.join(private, "nested"))
+            assert not cap.is_ignored_folder(root)
+            assert not cap.is_ignored_folder(private + "-notes")
 
 
 def test_invalid_ignore_list_skips_capture_without_echoing_contents():
