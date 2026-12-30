@@ -145,7 +145,7 @@ REDACT_PATTERNS = (
         START + r"(?:glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}"
         r"|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"
         r"|npm_[A-Za-z0-9]{36}" + END + r"|[0-9]{6,}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"
-        r"|lin_api_[A-Za-z0-9]{40}" + END + r"|shp(?:at|ca|pa)_[A-Za-z0-9]{32}" + END +
+        r"|lin_api_[A-Za-z0-9]{40}" + END + r"|shp(?:at|ca|pa|ss)_[A-Za-z0-9]{32}" + END +
         r"|pypi-[A-Za-z0-9_-]{85,}|dckr_pat_[A-Za-z0-9_-]{27}(?![A-Za-z0-9_-])"
         r"|(?:gsk_[A-Za-z0-9]{52}|r8_[A-Za-z0-9]{37}|pplx-[A-Za-z0-9]{48})" + END + r")")),
     ("webhook", re.compile(
@@ -169,7 +169,12 @@ REDACT_PATTERNS = (
         r"|(?:[MNO][DTjz][AEIMQUYcgk][w-z0-5]){5,6}[A-Za-z0-9]{0,3}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}"
         r"|AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}"
         r"|sntry[a-z]_[A-Za-z0-9+/=_]{40,}"
-        r"|re_" + HAS_UPPERCASE + r"[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}(?![A-Za-z0-9_]))")),
+        r"|re_" + HAS_UPPERCASE + r"[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}(?![A-Za-z0-9_])"
+        r"|(?:dapi[a-f0-9]{32}(?:-[0-9])?|PMAK-[A-Fa-f0-9]{24}-[A-Fa-f0-9]{34}"
+        r"|glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}|NRAK-[A-Za-z0-9]{27}"
+        r"|lsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10})" + END +
+        r"|glrtr?-" + HAS_UPPERCASE + r"[A-Za-z0-9_-]{20,}(?:(?:\.[0-9a-z]{2})?\.[0-9a-z]{9}" + END + r")?"
+        r"|(?<![_-])key-(?=[a-z]{0,31}[0-9])[a-z0-9]{32}(?![A-Za-z0-9_-]))")),
     ("assignment", re.compile(
         r"(" + SECRET_NAME + r"\b(?:" + QUOTE + r")?" + SEPARATOR + NOT_A_LOOKUP +
         r"(?:" + QUOTE + r")?)(?:(?=[^\s)\]},;+])(?:(?<=\")[^\"\r\n]{8,200}?(?<!\\)(?=\\{0,7}\")"

@@ -33,7 +33,9 @@ longer version or, with an older backend, both.
   SendGrid / npm / Telegram bot / Linear / Shopify / PyPI / Docker Hub /
   Groq / Replicate / Perplexity / Supabase / xAI / Notion / Figma / Atlassian /
   Vercel (`vcp_`) / Firecrawl / Tavily / Convex deploy / Discord bot / Sentry /
-  Resend / age keys and tokens, Google OAuth client secrets and access tokens,
+  Resend / age / Databricks / Postman / Grafana (`glsa_`) / New Relic (`NRAK-`) /
+  GitLab runner (`glrt-`, `glrtr-`) / Mailgun (`key-`) / LangSmith (`lsv2_pt_`, `lsv2_sk_`) keys and
+  tokens, Shopify app secrets, Google OAuth client secrets and access tokens,
   Stripe webhook secrets, Discord webhook URLs, OpenAI-style keys, JWTs,
   `Bearer` and `Basic` headers, `key=value` and `"key": "value"` assignments
   where the key ends in api-key / access-key / token / secret / secret-key /
