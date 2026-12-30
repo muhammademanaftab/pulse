@@ -280,25 +280,53 @@ fields to fill in.
 To exclude private folders from capture, list them in `~/.pulse/ignore`; see
 [Exclude private folders](SECURITY.md#exclude-private-folders) for the format.
 
-Setup writes `~/.pulse/config.yaml` for you from [`config.example.yaml`](config.example.yaml). Edit it to change:
+Setup writes `~/.pulse/config.yaml` for you from [`config.example.yaml`](config.example.yaml).
+Edit it to change any setting below. An environment variable wins over the config file,
+and the config file wins over the default.
 
-| Key | Meaning |
-|---|---|
-| `timezone` | your timezone, for grouping a day's work |
-| `notes_repo` | path to your notes git repo |
-| `vault_subfolder` | folder inside it for daily notes (default `Pulse/Daily`) |
-| `weekly_subfolder` | folder for weekly notes (default `Pulse/Weekly`) |
-| `projects_subfolder` | folder for project pages (default `Pulse/Projects`) |
-| `posts_subfolder` | folder for post drafts (default `Pulse/Posts`) |
-| `hub_prefix` | name prefix for the month hubs (default `Pulse`) |
-| `index_name` | file name of the daily index (default `Pulse Index.md`) |
+| Key | Meaning | Default | Environment variable |
+|---|---|---|---|
+| `timezone` | your timezone, for grouping a day's work | `UTC` | `PULSE_TZ` |
+| `notes_repo` | path to your notes git repo | none, setup asks for it | `NOTES_REPO` |
+| `vault_subfolder` | folder inside it for daily notes | `Pulse/Daily` | `PULSE_VAULT_SUBFOLDER` |
+| `weekly_subfolder` | folder for weekly notes | `Pulse/Weekly` | `PULSE_WEEKLY_SUBFOLDER` |
+| `projects_subfolder` | folder for project pages | `Pulse/Projects` | `PULSE_PROJECTS_SUBFOLDER` |
+| `posts_subfolder` | folder for post drafts | `Pulse/Posts` | `PULSE_POSTS_SUBFOLDER` |
+| `brag_subfolder` | folder for brag documents | `Pulse/Brag` | `PULSE_BRAG_SUBFOLDER` |
+| `wrapped_subfolder` | folder for Wrapped drafts | `Pulse/Wrapped` | `PULSE_WRAPPED_SUBFOLDER` |
+| `hub_prefix` | name prefix for the month hubs | `Pulse` | `PULSE_HUB_PREFIX` |
+| `index_name` | file name of the daily index | `Pulse Index.md` | `PULSE_INDEX` |
+| `weekly_hub_prefix` | name prefix for weekly month hubs | `<hub_prefix> Weekly` | `PULSE_WEEKLY_HUB_PREFIX` |
+| `weekly_index` | file name of the weekly index | `<weekly_hub_prefix> Index.md` | `PULSE_WEEKLY_INDEX` |
+| `posts_hub_prefix` | name prefix for posts month hubs | `<hub_prefix> Posts` | `PULSE_POSTS_HUB_PREFIX` |
+| `posts_index` | file name of the posts index | `<posts_hub_prefix> Index.md` | `PULSE_POSTS_INDEX` |
+| `project_labels` | path of the label map | `~/.pulse/project-labels.yaml` | none |
 
-Less common keys, each with a sensible default: `weekly_hub_prefix`, `weekly_index`,
-`posts_hub_prefix`, `posts_index`, and `project_labels` (the path of the label map).
+### Project names
 
 Setup also writes `~/.pulse/project-labels.yaml`. Use it to give a folder a nicer
-project name in your notes (`my-app-backend: My App`), and to list scratch folders
-(`tmp`, `scratch...`) whose work should count toward the real project of that session.
+project name in your notes, and to list scratch folders (`tmp`, `scratch...`) whose work
+should count toward the real project of that session. A full example:
+
+```yaml
+mappings:
+  my-app-backend: My App
+  my-app-frontend: My App
+fallback: Misc
+path_patterns:
+  - regex: "/work/infra/"
+    label: Infra
+noise_patterns:
+  - regex: "^(tmp|temp|scratch.*)$"
+```
+
+- `mappings` maps a folder or project name to the name shown in your notes. The entry
+  must be under `mappings:`; `my-app-backend: My App` at the top level of the file is
+  ignored without a message.
+- `fallback` is the name for work that matches nothing else (default `Misc`).
+- `path_patterns` matches a regex against the full folder path and gives it `label`.
+- `noise_patterns` lists regexes for scratch folder names. Work in those folders takes
+  the label of the real project in the same session, or the fallback.
 
 ## Status
 
