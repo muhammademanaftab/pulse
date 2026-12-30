@@ -585,6 +585,26 @@ def test_env_says_whether_the_backend_updates_turns():
                 assert Path(setup.ENV_FILE).read_text(encoding="utf-8") == content
 
 
+def test_a_new_ingest_token_is_piped_to_the_convex_cli():
+    for code in (0, 1):
+        calls = []
+
+        def cli(args, **options):
+            calls.append((args[1:], options.get("input")))
+            found = "get" not in args and code == 0
+            return subprocess.CompletedProcess(args, 0 if found else 1, "", "not found")
+
+        with patch.object(setup.subprocess, "run", cli), contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                token = setup.resolve_token()
+            except SystemExit:
+                token = None
+        (_, _), (args, piped) = calls
+        assert args == ["convex", "env", "set", "INGEST_TOKEN"], args
+        assert re.fullmatch(r"[0-9a-f]{64}", piped) and token == (None if code else piped), piped
+        assert piped not in err.getvalue(), err.getvalue()
+
+
 def test_env_is_private_before_it_holds_the_token():
     real_chmod = os.chmod
     for existing in (None, "CONVEX_TOKEN=older-token\n"):

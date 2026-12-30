@@ -83,10 +83,11 @@ def have(cmd: str) -> bool:
     return shutil.which(cmd) is not None
 
 
-def run(args: list[str], cwd: str | None = None, timeout: int = 60) -> tuple[int, str, str]:
+def run(args: list[str], cwd: str | None = None, timeout: int = 60,
+        stdin: str | None = None) -> tuple[int, str, str]:
     resolved = shutil.which(args[0]) or args[0]
     try:
-        p = subprocess.run([resolved, *args[1:]], cwd=cwd, capture_output=True, text=True,
+        p = subprocess.run([resolved, *args[1:]], cwd=cwd, input=stdin, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return 124, "", f"'{' '.join(args)}' timed out after {timeout}s"
@@ -133,7 +134,7 @@ def resolve_token() -> str:
     if code == 0 and out and "not found" not in out.lower():
         return out.strip().strip('"')
     token = secrets.token_hex(32)
-    code, _, err = run(["npx", "convex", "env", "set", "INGEST_TOKEN", token], cwd=BACKEND)
+    code, _, err = run(["npx", "convex", "env", "set", "INGEST_TOKEN"], cwd=BACKEND, stdin=token)
     if code != 0:
         die(f"could not set INGEST_TOKEN on the deployment:\n{err}")
     return token
