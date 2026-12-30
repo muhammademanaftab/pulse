@@ -80,6 +80,8 @@ longer version or, with an older backend, both.
 
 ## Exclude private folders
 
+For a single message rather than a whole folder, see [Exclude one turn](#exclude-one-turn).
+
 Create `~/.pulse/ignore` as a UTF-8 text file, with one absolute folder path per
 line. `~` expands to your home folder. Blank lines and lines starting with `#`
 are ignored. Paths are literal, not glob patterns; do not add quotes.
@@ -103,6 +105,18 @@ the next hook invocation. After upgrading Pulse, re-run capture setup to update
 the installed hook. Previously captured events and notes are not deleted. An unsent
 turn in `~/.pulse/outbox/` from a folder you have since added is deleted, not sent,
 when the hook next works through the outbox; until then the file stays on disk.
+
+## Exclude one turn
+
+Put `[no-pulse]` anywhere in a prompt to skip that whole turn. The marker is
+case-insensitive and also applies to messages queued while the agent is working.
+Pulse builds no event for the turn, so neither the prompt nor its response is sent
+or saved in `~/.pulse/outbox`. The capture log records only that a turn was skipped,
+without any of its text. A marker in the response alone does not skip a turn.
+
+This controls Pulse capture, not what the agent sees or keeps in its own transcript.
+Claude still sees the message, and a later answer can mention it. It does not delete
+older captured turns or notes.
 
 ## Delete captured turns
 

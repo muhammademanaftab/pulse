@@ -1625,6 +1625,61 @@ def test_worktree_with_windows_paths():
             assert project_of("C:\\Work\\Fox") == expected, (git_dir, common)
 
 
+def test_no_pulse_is_checked_before_any_adapter_builds_an_event():
+    for marker in ("[no-pulse]", "[NO-PULSE]", "[No-PuLsE]"):
+        with tempfile.TemporaryDirectory() as root:
+            turn = {"prompt": "private question " + marker, "response": "private answer", "session_id": "fake"}
+            adapter = (lambda hook_input: root, lambda hook_input: turn)
+            with patch.object(cap, "IGNORE_FILE", os.path.join(root, "missing-ignore")), \
+                    patch.dict(cap.ADAPTERS, {"synthetic": adapter}), \
+                    patch.object(cap, "build_event") as build, patch.object(cap, "log") as logged:
+                assert cap.capture("synthetic", {}) is None
+                build.assert_not_called()
+                logged.assert_called_once_with("turn skipped: [no-pulse]")
+
+
+def test_no_pulse_turn_is_never_sent_or_queued_even_when_offline():
+    server = FakeServer(OFFLINE)
+    with pulse_home(server) as root:
+        run_turn(root, "private synthetic question [no-pulse]", "private synthetic answer")
+        assert server.sent == [] and outbox() == []
+        logged = read_log()
+        assert len(logged.splitlines()) == 1
+        assert "turn skipped: [no-pulse]" in logged
+        assert "private synthetic" not in logged
+
+
+def test_no_pulse_preserves_neighbors_and_response_only_markers():
+    server = FakeServer(200)
+    with pulse_home(server) as root:
+        before = run_turn(root, "public before", "public answer")
+        private = run_turn(root, "private [NO-PULSE] question", "private answer")
+        after = run_turn(root, "public after", "reply contains [no-pulse]")
+        assert server.sent == [before, after] and private not in server.sent
+        assert outbox() == []
+
+
+def test_no_pulse_in_a_queued_message_skips_the_whole_turn():
+    server = FakeServer(200)
+    with pulse_home(server) as root:
+        prompt = "private queued [No-PuLsE] question"
+        transcript = write_transcript([
+            user("public start"),
+            assistant([text("working"), {"type": "tool_use", "name": "Bash", "input": {"command": "true"}}]),
+            queue("enqueue", prompt), tool_result("ok"), queued(prompt), queue("remove", prompt),
+            assistant([text("private queued answer")]),
+        ])
+        try:
+            hook = {"cwd": root, "session_id": "fake-session", "transcript_path": transcript}
+            with patch.object(cap.sys, "stdin", SimpleNamespace(
+                    buffer=io.BytesIO(json.dumps(hook).encode("utf-8")))):
+                cap.main([])
+        finally:
+            os.unlink(transcript)
+        assert server.sent == [] and outbox() == []
+        assert "private queued" not in read_log()
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
