@@ -596,8 +596,8 @@ def test_capture_setup_checks_the_backend_before_writing_env():
             assert line in out.getvalue(), out.getvalue()
 
 
-def run_installer(home, *args, config_dir=None):
-    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONIOENCODING": "utf-8",
+def run_installer(home, *args, config_dir=None, io_encoding="utf-8"):
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONIOENCODING": io_encoding,
            "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("CLAUDE_CONFIG_DIR", None)
     if config_dir is not None:
@@ -620,6 +620,17 @@ def test_notes_setup_keeps_one_timezone_when_the_config_starts_with_a_bom():
         lines = [line for line in text.splitlines() if line.startswith("timezone:")]
         assert lines == ["timezone: Europe/Madrid"], text
         assert "config already current" in second, second
+
+
+def test_notes_setup_handles_a_home_outside_the_console_encoding():
+    with tempfile.TemporaryDirectory() as root:
+        home = Path(root) / "Łukasz"
+        home.mkdir()
+        out = run_installer(home, "notes", "--repo", "notes", "--create",
+                            config_dir=str(home / ".claude"), io_encoding="cp1252")
+        assert "Łukasz" in out, out
+        config = (home / ".pulse" / "config.yaml").read_text(encoding="utf-8")
+        assert str(home / "notes") in config, config
 
 
 def test_claude_config_dir_is_where_skills_are_installed():
