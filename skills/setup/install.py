@@ -409,7 +409,7 @@ def cmd_notes(args) -> int:
 
     if not os.path.isfile(CONFIG_EXAMPLE):
         die(f"missing {CONFIG_EXAMPLE}")
-    old = open(CONFIG_FILE, encoding="utf-8").read() if os.path.isfile(CONFIG_FILE) else None
+    old = open(CONFIG_FILE, encoding="utf-8-sig").read() if os.path.isfile(CONFIG_FILE) else None
     lines = (old or "").splitlines()
     key_of = lambda line: line.split(":", 1)[0].strip() if ":" in line and not line.startswith("#") else None
     have_keys = {key_of(line) for line in lines}
@@ -643,4 +643,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, os.path.join(REPO, "skills", "shared"))
+    from common import utf8_stdio
+
+    utf8_stdio()
     sys.exit(main())

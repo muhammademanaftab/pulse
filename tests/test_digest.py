@@ -1077,6 +1077,41 @@ def test_load_labels_reads_noise_patterns():
     assert labels["mappings"] == {"web": "Web App"}, labels
 
 
+def write_with_prefix(path: str, text: str, prefix: bytes) -> None:
+    with open(path, "wb") as f:
+        f.write(prefix + text.encode("utf-8"))
+
+
+def test_load_labels_gives_the_same_result_with_a_bom():
+    text = ('fallback: Misc\nmappings:\n  web: Web App\nnoise_patterns:\n'
+            '  - regex: "^tmp$"\n')
+    with tempfile.TemporaryDirectory() as root:
+        plain, bom = os.path.join(root, "plain.yaml"), os.path.join(root, "bom.yaml")
+        write_with_prefix(plain, text, b"")
+        write_with_prefix(bom, text, b"\xef\xbb\xbf")
+        assert dg.load_labels(bom) == dg.load_labels(plain) == {
+            "mappings": {"web": "Web App"}, "fallback": "Misc",
+            "path_patterns": [], "noise_patterns": [{"regex": "^tmp$"}]}
+
+
+def test_read_config_gives_the_same_result_with_a_bom():
+    text = 'timezone: Europe/Madrid\nnotes_repo: "/u/notes"\n'
+    with tempfile.TemporaryDirectory() as root:
+        plain, bom = os.path.join(root, "plain.yaml"), os.path.join(root, "bom.yaml")
+        write_with_prefix(plain, text, b"")
+        write_with_prefix(bom, text, b"\xef\xbb\xbf")
+        assert common.read_config(bom) == common.read_config(plain) == {
+            "timezone": "Europe/Madrid", "notes_repo": "/u/notes"}
+
+
+def test_load_convex_env_reads_a_file_that_starts_with_a_bom():
+    text = "CONVEX_URL=https://example.invalid\nCONVEX_TOKEN=fake\n"
+    with tempfile.TemporaryDirectory() as home:
+        write_with_prefix(os.path.join(home, ".env"), text, b"\xef\xbb\xbf")
+        with patch.dict(os.environ, {"PULSE_HOME": home}, clear=True):
+            assert common.load_convex_env() == ("https://example.invalid", "fake")
+
+
 def test_noise_folder_takes_session_label():
     labels = {"mappings": {"web": "Web App"}, "fallback": "Misc",
               "noise_patterns": [{"regex": "^(tmp|scratch.*)$"}],
@@ -1111,6 +1146,13 @@ def test_config_values_keep_a_hash_inside_quotes_or_without_a_space():
     cfg = sys.modules["common"].read_config(f.name)
     os.unlink(f.name)
     assert cfg == {"notes_repo": "/u/my notes #1", "hub_prefix": "Pulse", "vault_subfolder": "C#/Daily"}, cfg
+
+
+def test_read_config_reads_a_timezone_on_a_line_that_starts_with_a_bom():
+    with tempfile.TemporaryDirectory() as root:
+        path = os.path.join(root, "config.yaml")
+        write_with_prefix(path, 'timezone: Europe/Madrid\nnotes_repo: "/u/notes"\n', b"\xef\xbb\xbf")
+        assert common.read_config(path)["timezone"] == "Europe/Madrid"
 
 
 def test_label_comments_keep_hash_in_values():
