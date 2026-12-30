@@ -36,7 +36,7 @@ from common import (  # noqa: E402
     link_into_hubs, list_dated_notes, load_config, loop_id, loop_items, loop_text, note_projects, notes_repo_dir,
     pair_loops, parse_day, parse_note, pulse_home, read_loop, read_note, short_day,
     render_label, strip_code, strip_code_blocks, style_problems, utf8_stdio,
-    load_labels, convex_creds, clean_label,
+    load_labels, convex_creds, convex_auth_hint, clean_label,
     resolve_labels, is_install_probe, row_id, normalize, fetch_convex_range)
 
 TRIVIAL_PROMPTS = {
@@ -101,7 +101,8 @@ def cmd_pending(args) -> int:
             failed = True
             unreachable = isinstance(e, OSError) and not isinstance(e, HTTPError)
             stopped = "; older days were not checked" if unreachable else ""
-            print(json.dumps({"error": f"fetch failed: {e}{stopped}", "date": date}), file=sys.stderr)
+            hint = convex_auth_hint(e.code) if isinstance(e, HTTPError) else None
+            print(json.dumps({"error": f"fetch failed: {hint or str(e)}{stopped}", "date": date}), file=sys.stderr)
             if unreachable:
                 break
     for date in reversed(dates):
@@ -131,7 +132,8 @@ def cmd_fetch(args) -> int:
     try:
         rows = day_rows(url, token, "all", date, tz)
     except Exception as e:
-        print(json.dumps({"error": f"fetch failed: {e}", "date": date}), file=sys.stderr)
+        hint = convex_auth_hint(e.code) if isinstance(e, HTTPError) else None
+        print(json.dumps({"error": f"fetch failed: {hint or str(e)}", "date": date}), file=sys.stderr)
         return 1
 
     labels = load_labels(os.path.expanduser(

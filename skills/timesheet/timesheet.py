@@ -19,7 +19,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
-from common import (cfg_get, clean_label, convex_creds, fetch_convex_range, fold_name, get_tz,
+from common import (cfg_get, clean_label, convex_auth_hint, convex_creds, fetch_convex_range, fold_name, get_tz,
                     is_install_probe, load_config, load_labels, normalize, parse_day, pulse_home,
                     resolve_labels, resolve_week_end, utf8_stdio)
 
@@ -190,7 +190,8 @@ def main():
         rows = fetch_events(url, token, start_ms - gap_ms, end_ms + gap_ms)
         result = estimate(rows, labels, start, end, tz, args.idle_gap, args.rounding, args.lead_in)
     except HTTPError as error:
-        print(json.dumps({"error": f"fetch failed: HTTP {error.code}"}), file=sys.stderr)
+        message = convex_auth_hint(error.code) or f"HTTP {error.code}"
+        print(json.dumps({"error": f"fetch failed: {message}"}), file=sys.stderr)
         return 1
     except (URLError, TimeoutError, OSError) as error:
         reason = error.reason if isinstance(error, URLError) else str(error)
