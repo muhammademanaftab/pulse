@@ -482,6 +482,13 @@ def load_convex_env() -> tuple[str | None, str | None]:
     return url, token
 
 
+def convex_auth_hint(status: int) -> str | None:
+    if status == 401:
+        return ("the backend does not accept the configured token; "
+                "run python3 skills/setup/install.py again")
+    return None
+
+
 def convex_creds() -> tuple[str | None, str | None, str | None]:
     """(url, token, error). error is set when the creds are missing or unsafe."""
     url, token = load_convex_env()

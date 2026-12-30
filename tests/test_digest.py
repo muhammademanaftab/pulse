@@ -1224,6 +1224,37 @@ def test_defer_today_before_noon_only():
     assert not dg.defer_today("2026-06-01", morning, False)
 
 
+def test_fetch_and_pending_explain_refused_token_without_printing_it():
+    token = "synthetic-" + "private-token"
+    error = HTTPError("https://example.invalid/" + token, 401, token, {}, None)
+    now = datetime(2026, 6, 10, 4, 7, tzinfo=timezone.utc)
+    rc, _, pending_error, _ = run_pending(now, [], broken={ms(2026, 6, 8): error})
+    pending_message = json.loads(pending_error)["error"]
+    with patch.object(dg, "load_config", return_value={}), \
+            patch.object(dg, "get_tz", return_value=timezone.utc), \
+            patch.object(dg, "convex_creds", return_value=("https://example.invalid", token, None)), \
+            patch.object(dg, "day_rows", side_effect=error), \
+            contextlib.redirect_stderr(io.StringIO()) as err:
+        fetch_rc = dg.cmd_fetch(type("A", (), {"date": "2026-06-08", "include_today": False}))
+    fetch_message = json.loads(err.getvalue())["error"]
+    assert rc == fetch_rc == 1
+    assert pending_message == fetch_message
+    assert "backend does not accept" in fetch_message
+    assert "python3 skills/setup/install.py" in fetch_message
+    assert token not in pending_error + err.getvalue()
+
+
+def test_fetch_preserves_other_http_error_text():
+    error = HTTPError("https://example.invalid", 500, "boom", {}, None)
+    with patch.object(dg, "load_config", return_value={}), \
+            patch.object(dg, "get_tz", return_value=timezone.utc), \
+            patch.object(dg, "convex_creds", return_value=("https://example.invalid", "synthetic", None)), \
+            patch.object(dg, "day_rows", side_effect=error), \
+            contextlib.redirect_stderr(io.StringIO()) as err:
+        assert dg.cmd_fetch(type("A", (), {"date": "2026-06-08"})) == 1
+    assert json.loads(err.getvalue())["error"] == "fetch failed: HTTP Error 500: boom"
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
