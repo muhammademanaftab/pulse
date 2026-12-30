@@ -144,7 +144,7 @@ def cmd_search(args) -> int:
                     "vault_subfolder in ~/.pulse/config.yaml")
     query = tokens(" ".join(args.query))
     project = plain(args.project) if args.project else None
-    filtered = bool(args.type or project or args.since or args.until)
+    filtered = bool(args.type or args.state or project or args.since or args.until)
     unusable = bool(args.query) and not query and not filtered
 
     notes, hits, searched = list_dated_notes(daily_dir), [], 0
@@ -170,6 +170,8 @@ def cmd_search(args) -> int:
         if key not in seen:
             seen.add(key)
             unique.append(h)
+    if args.state:
+        unique = [hit for hit in unique if hit.get("state") == args.state]
     out = {"vault": vault,
            "projects_dir": cfg_get(cfg, "projects_subfolder", "PULSE_PROJECTS_SUBFOLDER", "Pulse/Projects"),
            "notes_in_vault": len(notes), "notes_searched": searched,
@@ -189,6 +191,8 @@ def main() -> int:
     s.add_argument("--type", action="append", choices=TYPES, default=None,
                    help="only this kind of line (repeatable)")
     s.add_argument("--since", default=None, help="YYYY-MM-DD, inclusive")
+    s.add_argument("--state", choices=("open", "done", "dropped"), default=None,
+                   help="only open-loop items in this latest state")
     s.add_argument("--until", default=None, help="YYYY-MM-DD, inclusive")
     s.add_argument("--limit", type=int, default=20)
     s.add_argument("--vault", default=None, help="notes repo (default: notes_repo from config)")
