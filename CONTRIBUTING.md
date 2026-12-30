@@ -39,8 +39,8 @@ Each test file runs on its own with `python3`, no test runner needed:
 for f in tests/test_*.py; do python3 "$f" || break; done
 ```
 
-CI runs every `tests/test_*.py` on Linux and Windows with Python 3.9 and 3.12, and on
-macOS with 3.9, so avoid POSIX-only assumptions (open text files with
+CI runs every `tests/test_*.py` on Linux with Python 3.9 and 3.12, on Windows with
+3.9, 3.12 and 3.13, and on macOS with 3.9. Avoid POSIX-only assumptions (open text files with
 `encoding="utf-8"`, build paths with `os.path` or `pathlib`).
 
 ## Branches and pull requests
