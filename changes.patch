@@ -1,0 +1,191 @@
+diff --git a/skills/posts/posts.py b/skills/posts/posts.py
+index 8e19b1d..801fd4d 100644
+--- a/skills/posts/posts.py
++++ b/skills/posts/posts.py
+@@ -51,6 +51,11 @@ def cmd_collect(args) -> int:
+         print(json.dumps({"error": "no notes_repo; run skills/setup/install.py notes",
+                           "week_end": week_end.isoformat()}), file=sys.stderr)
+         return 2
++    if not os.path.isdir(repo):
++        print(json.dumps({
++            "error": f"notes folder not found at {repo}; check notes_repo in ~/.pulse/config.yaml",
++            "week_end": week_end.isoformat()}), file=sys.stderr)
++        return 2
+     daily = cfg_get(cfg, "vault_subfolder", "PULSE_VAULT_SUBFOLDER", "Pulse/Daily")
+     weekly = cfg_get(cfg, "weekly_subfolder", "PULSE_WEEKLY_SUBFOLDER", "Pulse/Weekly")
+     projects = cfg_get(cfg, "projects_subfolder", "PULSE_PROJECTS_SUBFOLDER", "Pulse/Projects")
+diff --git a/skills/projects/projects.py b/skills/projects/projects.py
+index f1cce03..1a68703 100644
+--- a/skills/projects/projects.py
++++ b/skills/projects/projects.py
+@@ -128,6 +128,10 @@ def cmd_sync(args) -> int:
+     if not args.vault and not cfg_get(cfg, "notes_repo", "NOTES_REPO", ""):
+         print("ERROR: no notes_repo; run skills/setup/install.py notes", file=sys.stderr)
+         return 2
++    if not os.path.isdir(vault):
++        print(f"ERROR: notes folder not found at {vault}; check notes_repo in ~/.pulse/config.yaml",
++              file=sys.stderr)
++        return 2
+     daily_dir = os.path.normpath(os.path.join(
+         vault, cfg_get(cfg, "vault_subfolder", "PULSE_VAULT_SUBFOLDER", "Pulse/Daily")))
+     projects_dir = os.path.normpath(os.path.join(
+diff --git a/skills/rules/rules.py b/skills/rules/rules.py
+index 8bef9d0..82a9ebe 100644
+--- a/skills/rules/rules.py
++++ b/skills/rules/rules.py
+@@ -79,6 +79,11 @@ def collect(project_dir: Optional[str] = None) -> dict:
+             "Pulse notes repository is not configured. Set notes_repo in "
+             "~/.pulse/config.yaml or NOTES_REPO."
+         )
++    if not os.path.isdir(repo):
++        raise RulesError(
++            f"Pulse notes folder not found at {repo}. Check notes_repo in "
++            "~/.pulse/config.yaml."
++        )
+ 
+     daily_subfolder = cfg_get(
+         cfg, "vault_subfolder", "PULSE_VAULT_SUBFOLDER", "Pulse/Daily"
+diff --git a/skills/synth/synth.py b/skills/synth/synth.py
+index 5179564..7dd4553 100644
+--- a/skills/synth/synth.py
++++ b/skills/synth/synth.py
+@@ -52,6 +52,11 @@ def cmd_collect(args) -> int:
+         print(json.dumps({"error": "no notes_repo; run skills/setup/install.py notes",
+                           "week_end": week_end.isoformat()}), file=sys.stderr)
+         return 2
++    if not os.path.isdir(notes_repo):
++        print(json.dumps({
++            "error": f"notes folder not found at {notes_repo}; check notes_repo in ~/.pulse/config.yaml",
++            "week_end": week_end.isoformat()}), file=sys.stderr)
++        return 2
+ 
+     daily_dir = os.path.join(notes_repo, vault_subfolder)
+     notes = []
+diff --git a/tests/test_posts.py b/tests/test_posts.py
+index 022d9f2..e788c52 100644
+--- a/tests/test_posts.py
++++ b/tests/test_posts.py
+@@ -289,6 +289,24 @@ def test_post_links_is_idempotent_and_the_graph_is_whole():
+         assert dg.cmd_check_links(type("A", (), {"vault": root, "subfolder": "Pulse"})) == 0, err.getvalue()
+ 
+ 
++def test_collect_with_missing_notes_folder_errors():
++    root = tempfile.mkdtemp()
++    missing = os.path.join(root, "no-notes")
++    env = {"NOTES_REPO": missing, "PULSE_HOME": tempfile.mkdtemp()}
++    args = type("A", (), {"week_end": "2026-06-14"})
++    with patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()), \
++            contextlib.redirect_stderr(io.StringIO()) as err:
++        assert po.cmd_collect(args) == 2
++    message = err.getvalue()
++    assert missing in message and "notes folder not found" in message, message
++    assert "notes_repo" in message and "~/.pulse/config.yaml" in message, message
++    assert not os.path.exists(missing)
++    os.makedirs(missing)
++    with patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()) as out:
++        assert po.cmd_collect(args) == 0
++    assert json.loads(out.getvalue())["daily_notes"] == [], out.getvalue()
++
++
+ def main() -> int:
+     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+     for t in tests:
+diff --git a/tests/test_projects.py b/tests/test_projects.py
+index c85556f..2f6450a 100644
+--- a/tests/test_projects.py
++++ b/tests/test_projects.py
+@@ -213,6 +213,22 @@ def test_label_that_cannot_be_a_file_name_is_reported():
+     assert "SKIPPED 'client/server'" in sync(root)
+ 
+ 
++def test_missing_notes_folder_is_an_error_and_creates_nothing():
++    root = tempfile.mkdtemp()
++    missing = os.path.join(root, "no-notes")
++    args = type("A", (), {"vault": missing, "min_days": 2, "ignore": None})
++    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
++        assert pj.cmd_sync(args) == 2
++    message = err.getvalue()
++    assert "notes folder not found" in message and missing in message, message
++    assert "notes_repo" in message and "~/.pulse/config.yaml" in message, message
++    assert not os.path.exists(missing)
++    os.makedirs(missing)
++    with contextlib.redirect_stdout(io.StringIO()) as out:
++        assert pj.cmd_sync(args) == 0
++    assert out.getvalue().strip() == "OK 0 project page(s)", out.getvalue()
++
++
+ def main() -> int:
+     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+     for t in tests:
+diff --git a/tests/test_rules.py b/tests/test_rules.py
+index e59ce73..3bf5b63 100644
+--- a/tests/test_rules.py
++++ b/tests/test_rules.py
+@@ -234,6 +234,38 @@ def test_finds_rules_when_the_folder_and_its_page_spell_an_accent_differently():
+             assert result["rules"] == [{"date": "2026-06-01", "rule": "Test first."}], result
+ 
+ 
++def test_missing_notes_folder_raises_a_clear_error():
++    with tempfile.TemporaryDirectory() as tmp:
++        project, pulse, vault = make_environment(
++            tmp, {"2026-11-21": ["Rule: Keep functions small."]}
++        )
++        missing = vault / "no-notes"
++        with patch.object(rules, "pulse_home", return_value=str(pulse)), \
++                patch.object(rules, "load_config", return_value={}), \
++                patch.object(rules, "notes_repo_dir", return_value=str(missing)), \
++                patch.object(rules, "cfg_get", side_effect=lambda cfg, key, env, default: default):
++            try:
++                rules.collect(str(project))
++            except rules.RulesError as error:
++                message = str(error)
++                assert "notes folder not found" in message and str(missing) in message, message
++                assert "notes_repo" in message and "~/.pulse/config.yaml" in message, message
++            else:
++                raise AssertionError("Expected RulesError for a missing notes folder")
++        assert not missing.exists()
++        missing.mkdir()
++        with patch.object(rules, "pulse_home", return_value=str(pulse)), \
++                patch.object(rules, "load_config", return_value={}), \
++                patch.object(rules, "notes_repo_dir", return_value=str(missing)), \
++                patch.object(rules, "cfg_get", side_effect=lambda cfg, key, env, default: default):
++            try:
++                rules.collect(str(project))
++            except rules.RulesError as error:
++                assert "No daily-note project blocks found" in str(error)
++            else:
++                raise AssertionError("Expected RulesError for an empty notes folder")
++
++
+ def main() -> int:
+     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+     for test in tests:
+diff --git a/tests/test_synth.py b/tests/test_synth.py
+index 11052e9..231e560 100644
+--- a/tests/test_synth.py
++++ b/tests/test_synth.py
+@@ -273,6 +273,24 @@ def test_week_end_must_be_a_sunday():
+     assert "ends 2026-07-05" in err.getvalue(), err.getvalue()
+ 
+ 
++def test_collect_with_missing_notes_folder_errors():
++    root = tempfile.mkdtemp()
++    missing = os.path.join(root, "no-notes")
++    env = {"NOTES_REPO": missing, "PULSE_HOME": tempfile.mkdtemp()}
++    args = type("A", (), {"week_end": "2026-06-14"})
++    with patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()), \
++            contextlib.redirect_stderr(io.StringIO()) as err:
++        assert sy.cmd_collect(args) == 2
++    message = err.getvalue()
++    assert missing in message and "notes folder not found" in message, message
++    assert "notes_repo" in message and "~/.pulse/config.yaml" in message, message
++    assert not os.path.exists(missing)
++    os.makedirs(missing)
++    with patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()) as out:
++        assert sy.cmd_collect(args) == 0
++    assert json.loads(out.getvalue())["notes"] == [], out.getvalue()
++
++
+ def main() -> int:
+     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+     for t in tests:
