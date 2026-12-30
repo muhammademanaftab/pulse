@@ -28,6 +28,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 FAKE_HOME = tempfile.mkdtemp()
+FAKE_PROJECT = os.path.abspath("/work/app")
 atexit.register(shutil.rmtree, FAKE_HOME, ignore_errors=True)
 os.environ.update(HOME=FAKE_HOME, USERPROFILE=FAKE_HOME)
 
@@ -939,7 +940,7 @@ def test_half_an_emoji_does_not_lose_the_turn():
         assert len(server.sent) == 1, read_log()
     turn = {"prompt": "a \ud83d b", "response": "c \ude00 d", "model": None, "session_id": "fake"}
     with patch.object(cap, "get_git_info", return_value=("project", "user")):
-        event = cap.build_event("fake", "/work/app", turn)
+        event = cap.build_event("fake", FAKE_PROJECT, turn)
     json.dumps(event, ensure_ascii=False).encode("utf-8")
     assert (event["message"], event["response"]) == ("a ? b", "c ? d"), event
 
@@ -997,7 +998,7 @@ def run_turn(root, prompt="synthetic prompt", answer="synthetic reply") -> str:
     return cap.make_event_id("fake-session", prompt, answer)
 
 
-def queue_files(*names, project_path="/work/app"):
+def queue_files(*names, project_path=FAKE_PROJECT):
     os.makedirs(cap.OUTBOX_DIR, exist_ok=True)
     for age, name in enumerate(reversed(names)):
         path = os.path.join(cap.OUTBOX_DIR, name + ".json")
@@ -1302,7 +1303,7 @@ def test_secret_across_a_truncation_cut_is_redacted_in_prompt_and_response():
         value = "- " * (before // 2) + FAKE_SECRET + " -" * (after // 2)
         turn = {"prompt": value, "response": value, "model": None, "session_id": "fake"}
         with patch.object(cap, "get_git_info", return_value=("project", "user")):
-            event = cap.build_event("fake", "/work/app", turn)
+            event = cap.build_event("fake", FAKE_PROJECT, turn)
         for field in ("message", "response"):
             assert "[TRUNCATED]" in event[field] and "a1B2" not in event[field], field
 
@@ -1316,7 +1317,7 @@ def event_of(entries, updates_turns=True, session="fake-session") -> dict:
     try:
         with patch.object(cap, "get_git_info", return_value=("project", "user")), \
                 patch.object(cap, "IGNORE_FILE", path + ".missing"):
-            return cap.capture("claude-code", {"cwd": "/work/app", "session_id": session,
+            return cap.capture("claude-code", {"cwd": FAKE_PROJECT, "session_id": session,
                                                "transcript_path": path}, updates_turns)
     finally:
         os.unlink(path)
