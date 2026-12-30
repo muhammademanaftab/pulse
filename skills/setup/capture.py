@@ -726,7 +726,12 @@ def capture(source: str, hook_input: dict, updates_turns: bool = False) -> dict 
     if is_ignored_folder(cwd):
         return None
     turn = turn_of(hook_input)
-    return build_event(source, cwd, turn, updates_turns) if turn else None
+    if not turn:
+        return None
+    if "[no-pulse]" in turn["prompt"].lower():
+        log("turn skipped: [no-pulse]")
+        return None
+    return build_event(source, cwd, turn, updates_turns)
 
 
 def source_arg(argv: list[str]) -> str:

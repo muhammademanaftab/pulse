@@ -292,6 +292,12 @@ fields to fill in.
 To exclude private folders from capture, list them in `~/.pulse/ignore`; see
 [Exclude private folders](SECURITY.md#exclude-private-folders) for the format.
 
+To leave one turn out, put `[no-pulse]` anywhere in your prompt (any letter case).
+Pulse skips both the prompt and its response, including messages queued while the
+agent is working. A marker in the response alone does not skip the turn. The agent
+still sees your message, and a later answer can still mention it. See
+[Exclude one turn](SECURITY.md#exclude-one-turn) for the boundary.
+
 Setup writes `~/.pulse/config.yaml` for you from [`config.example.yaml`](config.example.yaml).
 Edit it to change any setting below. An environment variable wins over the config file,
 and the config file wins over the default.
