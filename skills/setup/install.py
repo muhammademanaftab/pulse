@@ -520,4 +520,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, os.path.join(REPO, "skills", "shared"))
+    from common import utf8_stdio
+
+    utf8_stdio()
     sys.exit(main())
