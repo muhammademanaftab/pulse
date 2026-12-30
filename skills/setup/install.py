@@ -5,6 +5,7 @@
   python3 skills/setup/install.py notes --repo <path> --create   configure daily notes
   python3 skills/setup/install.py recall                  install the /pulse-recall skill
   (the same with rules, brag, wrapped, timesheet or standup in place of recall)
+  python3 skills/setup/install.py status                  check that turns are still recorded
   python3 skills/setup/install.py uninstall               remove the hooks and installed skills
 
 Pulse writes to Claude Code's own folder: CLAUDE_CONFIG_DIR when it is set, else ~/.claude.
@@ -13,6 +14,8 @@ Capture adds one hook command to settings.json there for two events: Stop (a tur
 finished) and StopFailure (a turn ended in an API error). StopFailure needs Claude Code
 2.1.78 or newer, because older versions ignore the whole settings file when they see it.
 Re-run after updating Claude Code to add it.
+
+Status only reads. It prints one line per check and exits 1 if one of them fails.
 """
 from __future__ import annotations
 
@@ -25,6 +28,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -63,6 +69,9 @@ HOOK_PIECE_RE = re.compile(
     + shell_path(r"pulse-capture\.py") + r"(?:\s+--source claude-code)?"
     + rf"(?![^{EDGE}]|\s+--source)")
 OUR_COMMAND_RE = re.compile(rf"\s*{HOOK_PIECE_RE.pattern}\s*(?:\|\|\s*true\s*)?")
+SENT_LINE_RE = re.compile(
+    r"^\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?\+00:00)\] sent prompt=\d+c response=\d+c status=\d+$", re.M)
+RUN_SETUP = "run `python3 skills/setup/install.py`"
 
 
 def die(msg: str) -> None:
@@ -447,6 +456,117 @@ def cmd_skill(name: str) -> int:
     return 0
 
 
+def hook_status() -> tuple[str, str | None]:
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            settings = json.load(f)
+        hooks = settings.get("hooks", {})
+        events = [event for event in ("Stop", "StopFailure") if our_hooks(hooks.get(event))]
+    except FileNotFoundError:
+        events = []
+    except (OSError, ValueError, AttributeError):
+        return f"{SETTINGS} cannot be read as Claude Code settings", f"correct settings.json, then {RUN_SETUP}"
+    if "Stop" not in events:
+        return f"not in {SETTINGS}", RUN_SETUP
+    if settings.get("disableAllHooks"):
+        return f"all hooks are turned off in {SETTINGS}", "remove `disableAllHooks` from that file"
+    if any(h["command"] != with_hook_piece(h["command"]) for event in events for h in our_hooks(hooks[event])):
+        return f"the command in {SETTINGS} is not the one setup would write now", RUN_SETUP
+    if "StopFailure" not in events:
+        return f"on in {SETTINGS}, but turns that end in an API error are not recorded", None
+    return f"on in {SETTINGS}", None
+
+
+def script_status() -> tuple[str, str | None]:
+    try:
+        with open(HOOK_DEST, "rb") as installed, open(os.path.join(HERE, "capture.py"), "rb") as current:
+            if installed.read() == current.read():
+                return "the installed hook is the one in this version of Pulse", None
+    except OSError:
+        return f"cannot read {HOOK_DEST}", RUN_SETUP
+    return "the installed hook is not the one in this version of Pulse", RUN_SETUP
+
+
+def sent_status() -> tuple[str, str | None]:
+    for name in ("capture.log", "capture.log.1"):
+        try:
+            with open(os.path.join(PULSE_HOME, name), encoding="utf-8", errors="replace") as f:
+                sent = SENT_LINE_RE.findall(f.read())
+        except OSError:
+            continue
+        if sent:
+            return f"last turn sent {datetime.fromisoformat(sent[-1]).astimezone():%Y-%m-%d %H:%M}", None
+    return "no sent turn in ~/.pulse/capture.log", "finish a turn in Claude Code, then run this again"
+
+
+def waiting_status() -> tuple[str, str | None]:
+    try:
+        waiting = sum(name.endswith(".json") for name in os.listdir(os.path.join(PULSE_HOME, "outbox")))
+    except FileNotFoundError:
+        waiting = 0
+    except OSError:
+        return "cannot read ~/.pulse/outbox", "make sure ~/.pulse/outbox is a folder you can open"
+    if waiting:
+        return f"{waiting} turn{'s' if waiting > 1 else ''} not sent yet, retried after your next turns", None
+    return "no turns waiting to be sent", None
+
+
+def backend_status(url: str | None, token: str | None, fetch) -> tuple[str, str | None]:
+    """Ask for the rows of one millisecond in 1970, so the token is tried and no turn is read."""
+    if not url or not token:
+        return f"no usable CONVEX_URL and CONVEX_TOKEN in {ENV_FILE}", RUN_SETUP
+    try:
+        if isinstance(fetch(url, token, 1, 2, urlopen)["rows"], list):
+            return "it answers and accepts the token", None
+    except HTTPError as e:
+        if e.code == 401:
+            return "it does not accept the token", RUN_SETUP
+        return f"it answered with HTTP {e.code}", f"try again in a few minutes; if it stays, {RUN_SETUP}"
+    except (OSError, HTTPException) as e:
+        return f"no answer ({type(getattr(e, 'reason', e)).__name__})", "check your internet connection, then run this again"
+    except (ValueError, KeyError, TypeError):
+        pass
+    return "the answer is not from Pulse", f"check your internet connection; if it stays, {RUN_SETUP}"
+
+
+def ignore_status(read_ignore_list) -> tuple[str, str | None]:
+    try:
+        folders = len(read_ignore_list())
+    except (OSError, ValueError):
+        return ("cannot read ~/.pulse/ignore, so nothing is recorded",
+                "make it a UTF-8 text file with one absolute folder path per line")
+    return f"{folders} folder{'' if folders == 1 else 's'} excluded", None
+
+
+def notes_status(repo: str) -> tuple[str, str | None]:
+    command = "`python3 skills/setup/install.py notes --repo <path> --create`"
+    if not repo:
+        return f"not set up; {command} does it", None
+    if not os.path.exists(os.path.join(repo, ".git")):
+        return f"no git repo at {repo}", f"put it back, or run {command}"
+    return repo, None
+
+
+def cmd_status() -> int:
+    sys.dont_write_bytecode = True
+    sys.path[:0] = [HERE, os.path.join(REPO, "skills", "shared")]
+    import capture
+    import common
+    capture.LOG_FILE = os.devnull
+    url, token, _ = capture.load_env()
+    print("Pulse status\n")
+    checks = (("hook", hook_status()), ("script", script_status()), ("sent", sent_status()),
+              ("waiting", waiting_status()),
+              ("backend", backend_status(url, token, common.fetch_convex_range)),
+              ("ignore list", ignore_status(capture.read_ignore_list)),
+              ("notes repo", notes_status(common.notes_repo_dir(common.read_config(CONFIG_FILE)))))
+    console = sys.stdout.encoding or "utf-8"
+    for name, (state, fix) in checks:
+        line = f"   {'FAIL' if fix else 'ok'}  {name}: {state}" + (f". Fix: {fix}" if fix else "")
+        print(line.encode(console, "backslashreplace").decode(console))
+    return 1 if any(fix for _, (_, fix) in checks) else 0
+
+
 def cmd_uninstall() -> int:
     removed, left = False, []
     claude_dirs = list(dict.fromkeys((CLAUDE_DIR, DEFAULT_CLAUDE_DIR)))
@@ -508,12 +628,15 @@ def main() -> int:
     n.add_argument("--timezone", default=None)
     for name in SKILLS:
         sub.add_parser(name)
+    sub.add_parser("status")
     sub.add_parser("uninstall")
     args = p.parse_args()
     if args.cmd == "notes":
         return cmd_notes(args)
     if args.cmd in SKILLS:
         return cmd_skill(args.cmd)
+    if args.cmd == "status":
+        return cmd_status()
     if args.cmd == "uninstall":
         return cmd_uninstall()
     return cmd_capture()
