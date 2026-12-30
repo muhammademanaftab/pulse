@@ -52,6 +52,11 @@ def cmd_collect(args) -> int:
         print(json.dumps({"error": "no notes_repo; run skills/setup/install.py notes",
                           "week_end": week_end.isoformat()}), file=sys.stderr)
         return 2
+    if not os.path.isdir(notes_repo):
+        print(json.dumps({
+            "error": f"notes folder not found at {notes_repo}; check notes_repo in ~/.pulse/config.yaml",
+            "week_end": week_end.isoformat()}), file=sys.stderr)
+        return 2
 
     daily_dir = os.path.join(notes_repo, vault_subfolder)
     notes = []

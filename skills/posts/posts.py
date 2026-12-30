@@ -51,6 +51,11 @@ def cmd_collect(args) -> int:
         print(json.dumps({"error": "no notes_repo; run skills/setup/install.py notes",
                           "week_end": week_end.isoformat()}), file=sys.stderr)
         return 2
+    if not os.path.isdir(repo):
+        print(json.dumps({
+            "error": f"notes folder not found at {repo}; check notes_repo in ~/.pulse/config.yaml",
+            "week_end": week_end.isoformat()}), file=sys.stderr)
+        return 2
     daily = cfg_get(cfg, "vault_subfolder", "PULSE_VAULT_SUBFOLDER", "Pulse/Daily")
     weekly = cfg_get(cfg, "weekly_subfolder", "PULSE_WEEKLY_SUBFOLDER", "Pulse/Weekly")
     projects = cfg_get(cfg, "projects_subfolder", "PULSE_PROJECTS_SUBFOLDER", "Pulse/Projects")

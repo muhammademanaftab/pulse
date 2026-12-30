@@ -234,6 +234,38 @@ def test_finds_rules_when_the_folder_and_its_page_spell_an_accent_differently():
             assert result["rules"] == [{"date": "2026-06-01", "rule": "Test first."}], result
 
 
+def test_missing_notes_folder_raises_a_clear_error():
+    with tempfile.TemporaryDirectory() as tmp:
+        project, pulse, vault = make_environment(
+            tmp, {"2026-11-21": ["Rule: Keep functions small."]}
+        )
+        missing = vault / "no-notes"
+        with patch.object(rules, "pulse_home", return_value=str(pulse)), \
+                patch.object(rules, "load_config", return_value={}), \
+                patch.object(rules, "notes_repo_dir", return_value=str(missing)), \
+                patch.object(rules, "cfg_get", side_effect=lambda cfg, key, env, default: default):
+            try:
+                rules.collect(str(project))
+            except rules.RulesError as error:
+                message = str(error)
+                assert "notes folder not found" in message and str(missing) in message, message
+                assert "notes_repo" in message and "~/.pulse/config.yaml" in message, message
+            else:
+                raise AssertionError("Expected RulesError for a missing notes folder")
+        assert not missing.exists()
+        missing.mkdir()
+        with patch.object(rules, "pulse_home", return_value=str(pulse)), \
+                patch.object(rules, "load_config", return_value={}), \
+                patch.object(rules, "notes_repo_dir", return_value=str(missing)), \
+                patch.object(rules, "cfg_get", side_effect=lambda cfg, key, env, default: default):
+            try:
+                rules.collect(str(project))
+            except rules.RulesError as error:
+                assert "No daily-note project blocks found" in str(error)
+            else:
+                raise AssertionError("Expected RulesError for an empty notes folder")
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for test in tests:

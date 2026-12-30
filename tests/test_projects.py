@@ -213,6 +213,22 @@ def test_label_that_cannot_be_a_file_name_is_reported():
     assert "SKIPPED 'client/server'" in sync(root)
 
 
+def test_missing_notes_folder_is_an_error_and_creates_nothing():
+    root = tempfile.mkdtemp()
+    missing = os.path.join(root, "no-notes")
+    args = type("A", (), {"vault": missing, "min_days": 2, "ignore": None})
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+        assert pj.cmd_sync(args) == 2
+    message = err.getvalue()
+    assert "notes folder not found" in message and missing in message, message
+    assert "notes_repo" in message and "~/.pulse/config.yaml" in message, message
+    assert not os.path.exists(missing)
+    os.makedirs(missing)
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        assert pj.cmd_sync(args) == 0
+    assert out.getvalue().strip() == "OK 0 project page(s)", out.getvalue()
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

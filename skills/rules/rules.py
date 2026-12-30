@@ -79,6 +79,11 @@ def collect(project_dir: Optional[str] = None) -> dict:
             "Pulse notes repository is not configured. Set notes_repo in "
             "~/.pulse/config.yaml or NOTES_REPO."
         )
+    if not os.path.isdir(repo):
+        raise RulesError(
+            f"Pulse notes folder not found at {repo}. Check notes_repo in "
+            "~/.pulse/config.yaml."
+        )
 
     daily_subfolder = cfg_get(
         cfg, "vault_subfolder", "PULSE_VAULT_SUBFOLDER", "Pulse/Daily"

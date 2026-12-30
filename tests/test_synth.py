@@ -273,6 +273,24 @@ def test_week_end_must_be_a_sunday():
     assert "ends 2026-07-05" in err.getvalue(), err.getvalue()
 
 
+def test_collect_with_missing_notes_folder_errors():
+    root = tempfile.mkdtemp()
+    missing = os.path.join(root, "no-notes")
+    env = {"NOTES_REPO": missing, "PULSE_HOME": tempfile.mkdtemp()}
+    args = type("A", (), {"week_end": "2026-06-14"})
+    with patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()) as err:
+        assert sy.cmd_collect(args) == 2
+    message = err.getvalue()
+    assert missing in message and "notes folder not found" in message, message
+    assert "notes_repo" in message and "~/.pulse/config.yaml" in message, message
+    assert not os.path.exists(missing)
+    os.makedirs(missing)
+    with patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()) as out:
+        assert sy.cmd_collect(args) == 0
+    assert json.loads(out.getvalue())["notes"] == [], out.getvalue()
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
