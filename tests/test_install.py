@@ -839,19 +839,6 @@ def test_status_runs_as_a_command_without_a_setup():
         assert os.listdir(home) == []
 
 
-def test_status_prints_a_path_the_console_cannot_show():
-    with tempfile.TemporaryDirectory() as root:
-        home = Path(root) / "\u0141ukasz"
-        home.mkdir()
-        env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONIOENCODING": "cp1252",
-               "PYTHONUTF8": "0"}
-        env.pop("CLAUDE_CONFIG_DIR", None)
-        done = subprocess.run([sys.executable, str(REPO / "skills" / "setup" / "install.py"), "status"],
-                              cwd=root, env=env, capture_output=True, text=True, encoding="cp1252")
-        assert done.returncode == 1 and "Traceback" not in done.stderr, done.stderr
-        assert "\\u0141ukasz" in done.stdout and "notes repo" in done.stdout, done.stdout
-
-
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for test in tests:

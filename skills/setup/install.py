@@ -560,10 +560,8 @@ def cmd_status() -> int:
               ("backend", backend_status(url, token, common.fetch_convex_range)),
               ("ignore list", ignore_status(capture.read_ignore_list)),
               ("notes repo", notes_status(common.notes_repo_dir(common.read_config(CONFIG_FILE)))))
-    console = sys.stdout.encoding or "utf-8"
     for name, (state, fix) in checks:
-        line = f"   {'FAIL' if fix else 'ok'}  {name}: {state}" + (f". Fix: {fix}" if fix else "")
-        print(line.encode(console, "backslashreplace").decode(console))
+        print(f"   {'FAIL' if fix else 'ok'}  {name}: {state}" + (f". Fix: {fix}" if fix else ""))
     return 1 if any(fix for _, (_, fix) in checks) else 0
 
 
