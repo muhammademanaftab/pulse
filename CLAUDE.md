@@ -34,6 +34,7 @@ every release.
   (re-runnable, stdlib only). install.py deploys the backend, writes `~/.pulse/.env`,
   copies capture.py to `~/.pulse/hooks/pulse-capture.py`, and safely merges the
   hooks into `settings.json`. The user only does the Convex browser login.
+  `install.py status` checks that turns are still recorded; it only reads.
 - **Backend (L1):** `backend/` is a per-user Convex deployment. A `prompts`
   table + HTTP API (`/ingest`, `/unprocessed`, `/all`, `/mark-processed`), Bearer
   auth via `INGEST_TOKEN`.

@@ -157,6 +157,18 @@ After setup, capture is on and every session is recorded. One exception: a turn 
 in an API error is recorded only while the session stays open, so a one-shot `claude -p`
 that ends in one is usually missing.
 
+### Check that it still records
+
+The hook never prints anything, so ask Claude "is Pulse working?", or run this from your clone:
+
+```
+python3 skills/setup/install.py status
+```
+
+It checks the hook, the backend, your ignore list and your notes repo, says when the last
+turn was sent and how many are waiting, and prints the fix for each problem. It only reads,
+never shows your token or a turn, and exits with 1 if a check fails.
+
 ### On-demand skills
 
 The plugin already has them all, with a colon: `/pulse:recall`, `/pulse:standup` and so on.
