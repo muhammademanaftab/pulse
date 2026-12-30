@@ -82,7 +82,7 @@ def read_config(path: str) -> dict:
     if not os.path.isfile(path):
         return cfg
     try:
-        for line in open(path, encoding="utf-8"):
+        for line in open(path, encoding="utf-8-sig"):
             if line.lstrip().startswith("#") or ":" not in line:
                 continue
             k, v = line.split(":", 1)
@@ -415,7 +415,7 @@ def load_labels(path: str) -> dict:
         return result
     section, item = None, None
     try:
-        for raw in open(path, encoding="utf-8"):
+        for raw in open(path, encoding="utf-8-sig"):
             line = strip_comment(raw.rstrip("\n")).rstrip()
             if not line.strip():
                 continue
@@ -467,7 +467,7 @@ def load_convex_env() -> tuple[str | None, str | None]:
     env_file = os.path.join(pulse_home(), ".env")
     if os.path.isfile(env_file):
         try:
-            for line in open(env_file, encoding="utf-8"):
+            for line in open(env_file, encoding="utf-8-sig"):
                 line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue
