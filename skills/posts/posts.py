@@ -21,7 +21,7 @@ from datetime import timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
-    cfg_get, fold_name, get_tz, h2_body, link_into_hubs, load_config, notes_repo_dir,
+    cfg_get, fold_name, get_tz, h2_body, link_into_hubs, load_config, notes_repo_dir, notes_repo_error,
     parse_day, parse_note, project_page, read_note, resolve_week_end, strip_code_blocks, style_problems, utf8_stdio,
     without_note_links)
 
@@ -47,6 +47,10 @@ def cmd_collect(args) -> int:
     week_end = resolve_week_end(args.week_end, get_tz(cfg))
     week_start = week_end - timedelta(days=6)
     repo = notes_repo_dir(cfg)
+    error = notes_repo_error(repo)
+    if error:
+        print(json.dumps({"error": error, "week_end": week_end.isoformat()}), file=sys.stderr)
+        return 2
     if not repo:
         print(json.dumps({"error": "no notes_repo; run skills/setup/install.py notes",
                           "week_end": week_end.isoformat()}), file=sys.stderr)

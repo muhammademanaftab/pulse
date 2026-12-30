@@ -22,7 +22,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
     MONTHS, UNSAFE_LABEL_RE, cfg_get, fold_name, h2_body, list_dated_notes, load_config,
-    parse_note, read_loop, read_note, strip_code_blocks, utf8_stdio)
+    notes_repo_error, parse_note, read_loop, read_note, strip_code_blocks, utf8_stdio)
 
 ABOUT_TODO = "About: not written yet."
 SECTIONS = [("Decided", "## Decisions"), ("Bug", "## Bugs"),
@@ -127,6 +127,10 @@ def cmd_sync(args) -> int:
         args.vault or cfg_get(cfg, "notes_repo", "NOTES_REPO", "")))
     if not args.vault and not cfg_get(cfg, "notes_repo", "NOTES_REPO", ""):
         print("ERROR: no notes_repo; run skills/setup/install.py notes", file=sys.stderr)
+        return 2
+    error = notes_repo_error(vault)
+    if error:
+        print(f"ERROR: {error}", file=sys.stderr)
         return 2
     daily_dir = os.path.normpath(os.path.join(
         vault, cfg_get(cfg, "vault_subfolder", "PULSE_VAULT_SUBFOLDER", "Pulse/Daily")))

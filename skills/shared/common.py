@@ -115,6 +115,12 @@ def notes_repo_dir(cfg: dict) -> str:
     return os.path.abspath(os.path.expanduser(repo)) if repo else ""
 
 
+def notes_repo_error(repo: str) -> str:
+    if repo and not os.path.isdir(repo):
+        return f"no notes repository folder at {repo}; check notes_repo in ~/.pulse/config.yaml"
+    return ""
+
+
 def get_tz(cfg: dict):
     name = cfg_get(cfg, "timezone", "PULSE_TZ", "UTC")
     if name and name != "UTC":
