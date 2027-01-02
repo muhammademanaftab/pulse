@@ -83,10 +83,11 @@ def have(cmd: str) -> bool:
     return shutil.which(cmd) is not None
 
 
-def run(args: list[str], cwd: str | None = None, timeout: int = 60) -> tuple[int, str, str]:
+def run(args: list[str], cwd: str | None = None, timeout: int = 60,
+        stdin: str | None = None) -> tuple[int, str, str]:
     resolved = shutil.which(args[0]) or args[0]
     try:
-        p = subprocess.run([resolved, *args[1:]], cwd=cwd, capture_output=True, text=True,
+        p = subprocess.run([resolved, *args[1:]], cwd=cwd, input=stdin, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return 124, "", f"'{' '.join(args)}' timed out after {timeout}s"
@@ -133,7 +134,7 @@ def resolve_token() -> str:
     if code == 0 and out and "not found" not in out.lower():
         return out.strip().strip('"')
     token = secrets.token_hex(32)
-    code, _, err = run(["npx", "convex", "env", "set", "INGEST_TOKEN", token], cwd=BACKEND)
+    code, _, err = run(["npx", "convex", "env", "set", "INGEST_TOKEN"], cwd=BACKEND, stdin=token)
     if code != 0:
         die(f"could not set INGEST_TOKEN on the deployment:\n{err}")
     return token
@@ -189,13 +190,14 @@ def write_env(url: str, token: str, updates: bool) -> None:
     content = f"CONVEX_URL={url}\nCONVEX_TOKEN={token}\n"
     if updates:
         content += "CONVEX_UPDATES_TURNS=1\n"
-    if os.path.isfile(ENV_FILE) and open(ENV_FILE, encoding="utf-8").read() == content:
+    if os.path.isfile(ENV_FILE):
         os.chmod(ENV_FILE, 0o600)
-        print(f"4. Credentials already current at {ENV_FILE}")
-        return
-    with open(ENV_FILE, "w", encoding="utf-8", newline="\n") as f:
+        if open(ENV_FILE, encoding="utf-8").read() == content:
+            print(f"4. Credentials already current at {ENV_FILE}")
+            return
+    fd = os.open(ENV_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with open(fd, "w", encoding="utf-8", newline="\n") as f:
         f.write(content)
-    os.chmod(ENV_FILE, 0o600)
     print(f"4. Wrote credentials to {ENV_FILE}")
 
 

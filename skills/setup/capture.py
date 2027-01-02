@@ -7,7 +7,8 @@ user's Convex deployment at `{CONVEX_URL}/ingest`.
 
 It has two parts. An adapter knows one tool: it reads that tool's hook input and
 returns the turn (prompt, response, model, session_id, and optionally turn_id, an id
-that stays the same while the turn grows). The core knows no tool: it skips ignored
+that stays the same while the turn grows, and folders, the folder the session started in
+and those the turn worked in). The core knows no tool: it skips ignored
 folders, redacts, truncates, builds the event and sends it. An adapter never sends
 anything, so every turn goes through the same redaction.
 
@@ -16,7 +17,8 @@ is `claude-code`. To support another tool, write its two functions (the folder o
 a hook input, and the turn of a hook input), add them to `ADAPTERS`, and add a
 fake hook input for it to `HOOK_INPUTS` in tests/test_capture.py. The folder
 function must use the hook input only: it runs before the ignore list is checked,
-so it must not open the session.
+so it must not open the session. The folders of the turn are checked once it is read,
+before anything is saved or sent.
 
 Claude Code writes its transcript late. If the turn's final message (or the text of the
 API error that ended it) is in the hook input but not in the transcript yet, the hook
@@ -145,7 +147,7 @@ REDACT_PATTERNS = (
         START + r"(?:glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}"
         r"|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"
         r"|npm_[A-Za-z0-9]{36}" + END + r"|[0-9]{6,}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"
-        r"|lin_api_[A-Za-z0-9]{40}" + END + r"|shp(?:at|ca|pa)_[A-Za-z0-9]{32}" + END +
+        r"|lin_api_[A-Za-z0-9]{40}" + END + r"|shp(?:at|ca|pa|ss)_[A-Za-z0-9]{32}" + END +
         r"|pypi-[A-Za-z0-9_-]{85,}|dckr_pat_[A-Za-z0-9_-]{27}(?![A-Za-z0-9_-])"
         r"|(?:gsk_[A-Za-z0-9]{52}|r8_[A-Za-z0-9]{37}|pplx-[A-Za-z0-9]{48})" + END + r")")),
     ("webhook", re.compile(
@@ -169,7 +171,12 @@ REDACT_PATTERNS = (
         r"|(?:[MNO][DTjz][AEIMQUYcgk][w-z0-5]){5,6}[A-Za-z0-9]{0,3}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}"
         r"|AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]{50,}"
         r"|sntry[a-z]_[A-Za-z0-9+/=_]{40,}"
-        r"|re_" + HAS_UPPERCASE + r"[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}(?![A-Za-z0-9_]))")),
+        r"|re_" + HAS_UPPERCASE + r"[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}(?![A-Za-z0-9_])"
+        r"|(?:dapi[a-f0-9]{32}(?:-[0-9])?|PMAK-[A-Fa-f0-9]{24}-[A-Fa-f0-9]{34}"
+        r"|glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}|NRAK-[A-Za-z0-9]{27}"
+        r"|lsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10})" + END +
+        r"|glrtr?-" + HAS_UPPERCASE + r"[A-Za-z0-9_-]{20,}(?:(?:\.[0-9a-z]{2})?\.[0-9a-z]{9}" + END + r")?"
+        r"|(?<![_-])key-(?=[a-z]{0,31}[0-9])[a-z0-9]{32}(?![A-Za-z0-9_-]))")),
     ("assignment", re.compile(
         r"(" + SECRET_NAME + r"\b(?:" + QUOTE + r")?" + SEPARATOR + NOT_A_LOOKUP +
         r"(?:" + QUOTE + r")?)(?:(?=[^\s)\]},;+])(?:(?<=\")[^\"\r\n]{8,200}?(?<!\\)(?=\\{0,7}\")"
@@ -471,13 +478,17 @@ def read_transcript(path: str) -> list[dict]:
     return parsed
 
 
+def recorded_folders(entries: list[dict]) -> list[str]:
+    return list(dict.fromkeys(entry["cwd"] for entry in entries if isinstance(entry.get("cwd"), str)))
+
+
 def extract_turn(parsed: list[dict], prompt_id: str | None = None
-                 ) -> tuple[str | None, str | None, str | None, str | None]:
+                 ) -> tuple[str | None, str | None, str | None, str | None, list[str]]:
     prompts = [(i, text) for i, entry in enumerate(parsed)
                if (entry.get("type") == "user" or "permissionMode" in entry)
                and (text := extract_user_text(entry))]
     if not prompts:
-        return None, None, None, None
+        return None, None, None, None, []
     matching = [n for n, (i, _) in enumerate(prompts)
                 if prompt_id and parsed[i].get("promptId") == prompt_id]
     named = next((i for i, entry in enumerate(parsed) if prompt_id and entry.get("promptId") == prompt_id), len(parsed))
@@ -488,9 +499,10 @@ def extract_turn(parsed: list[dict], prompt_id: str | None = None
 
     response, model = render_assistant(parsed, start)
     if not response and (model is None or typed.startswith("/")):
-        return None, None, None, None
+        return None, None, None, None, []
     queued = [text for entry in parsed[start + 1:] if (text := extract_queued_text(entry))]
-    return "\n\n".join([typed, *queued]), response, model, parsed[start].get("uuid")
+    folders = recorded_folders(parsed)[:1] + recorded_folders(parsed[start:])
+    return "\n\n".join([typed, *queued]), response, model, parsed[start].get("uuid"), folders
 
 
 def prompt_span(parsed: list[dict], prompt_id: str | None) -> tuple[int, int] | None:
@@ -679,13 +691,13 @@ def claude_code_turn(hook_input: dict) -> dict | None:
         log(f"transcript not found: {transcript_path}")
         return None
     prompt_id = hook_input.get("prompt_id")
-    prompt, response, model, uuid = extract_turn(
+    prompt, response, model, uuid, folders = extract_turn(
         read_finished_turn(transcript_path, prompt_id, hook_input.get("last_assistant_message")), prompt_id)
     if not prompt:
         log("no real user prompt found, skipping")
         return None
     return {"prompt": prompt, "response": response or "", "model": model,
-            "session_id": hook_input.get("session_id", ""), "turn_id": uuid}
+            "session_id": hook_input.get("session_id", ""), "turn_id": uuid, "folders": folders}
 
 
 ADAPTERS = {
@@ -719,14 +731,15 @@ def build_event(source: str, cwd: str, turn: dict, updates_turns: bool = False) 
 
 
 def capture(source: str, hook_input: dict, updates_turns: bool = False) -> dict | None:
-    """The event for one hook input, or None when there is nothing to send. The
-    ignore list is checked before the adapter reads anything from the session."""
+    """The event for one hook input, or None when there is nothing to send. The ignore
+    list is checked for the current folder before the adapter reads anything from the
+    session, and for the folders the session recorded once the turn is read."""
     folder_of, turn_of = ADAPTERS[source]
     cwd = folder_of(hook_input)
     if is_ignored_folder(cwd):
         return None
     turn = turn_of(hook_input)
-    if not turn:
+    if not turn or any(is_ignored_folder(folder) for folder in turn.get("folders", [])):
         return None
     if "[no-pulse]" in turn["prompt"].lower():
         log("turn skipped: [no-pulse]")

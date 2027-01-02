@@ -585,6 +585,47 @@ def test_env_says_whether_the_backend_updates_turns():
                 assert Path(setup.ENV_FILE).read_text(encoding="utf-8") == content
 
 
+def test_a_new_ingest_token_is_piped_to_the_convex_cli():
+    for code in (0, 1):
+        calls = []
+
+        def cli(args, **options):
+            calls.append((args[1:], options.get("input")))
+            found = "get" not in args and code == 0
+            return subprocess.CompletedProcess(args, 0 if found else 1, "", "not found")
+
+        with patch.object(setup.subprocess, "run", cli), contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                token = setup.resolve_token()
+            except SystemExit:
+                token = None
+        (_, _), (args, piped) = calls
+        assert args == ["convex", "env", "set", "INGEST_TOKEN"], args
+        assert re.fullmatch(r"[0-9a-f]{64}", piped) and token == (None if code else piped), piped
+        assert piped not in err.getvalue(), err.getvalue()
+
+
+def test_env_is_private_before_it_holds_the_token():
+    real_chmod = os.chmod
+    for existing in (None, "CONVEX_TOKEN=older-token\n"):
+        texts = []
+
+        def chmod(path, mode):
+            texts.append(Path(path).read_text(encoding="utf-8"))
+            real_chmod(path, mode)
+
+        with installation():
+            if existing:
+                write(setup.ENV_FILE, existing)
+                real_chmod(setup.ENV_FILE, 0o644)
+            with patch.object(setup.os, "chmod", chmod), contextlib.redirect_stdout(io.StringIO()):
+                setup.write_env("https://a.convex.site", "fake-token", False)
+            assert not any("fake-token" in text for text in texts), texts
+            assert "CONVEX_TOKEN=fake-token\n" in Path(setup.ENV_FILE).read_text(encoding="utf-8")
+            if os.name != "nt":
+                assert os.stat(setup.ENV_FILE).st_mode & 0o777 == 0o600
+
+
 def test_capture_setup_checks_the_backend_before_writing_env():
     for updates, line in ((True, "stays one row"), (False, "README")):
         with installation(), fake_backend(updates) as url, \

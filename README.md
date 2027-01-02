@@ -313,7 +313,7 @@ and the config file wins over the default.
 | `brag_subfolder` | folder for brag documents | `Pulse/Brag` | `PULSE_BRAG_SUBFOLDER` |
 | `wrapped_subfolder` | folder for Wrapped drafts | `Pulse/Wrapped` | `PULSE_WRAPPED_SUBFOLDER` |
 | `hub_prefix` | name prefix for the month hubs | `Pulse` | `PULSE_HUB_PREFIX` |
-| `index_name` | file name of the daily index | `Pulse Index.md` | `PULSE_INDEX` |
+| `index_name` | file name of the daily index | `<hub_prefix> Index.md` | `PULSE_INDEX` |
 | `weekly_hub_prefix` | name prefix for weekly month hubs | `<hub_prefix> Weekly` | `PULSE_WEEKLY_HUB_PREFIX` |
 | `weekly_index` | file name of the weekly index | `<weekly_hub_prefix> Index.md` | `PULSE_WEEKLY_INDEX` |
 | `posts_hub_prefix` | name prefix for posts month hubs | `<hub_prefix> Posts` | `PULSE_POSTS_HUB_PREFIX` |
