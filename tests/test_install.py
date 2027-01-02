@@ -657,6 +657,21 @@ def test_uninstall_cleans_the_default_folder_and_claude_config_dir():
         assert "nothing to remove" in run_installer(home, "uninstall", config_dir=str(folders[1]))
 
 
+
+def test_cli_help_describes_every_command_and_option():
+    def help_for(*args):
+        return subprocess.run(
+            [sys.executable, str(REPO / "skills/setup/install.py"), *args, "-h"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+
+    top = help_for()
+    for command in ("capture", "notes", *setup.SKILLS, "uninstall"):
+        assert re.search(r"^    " + command + r"\s+\S", top, re.MULTILINE), top
+    notes = help_for("notes")
+    for option in ("--repo", "--create", "--timezone"):
+        assert re.search(r"^  " + option + r"[^\n]*\n?\s+\S", notes, re.MULTILINE), notes
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for test in tests:
