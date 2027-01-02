@@ -498,17 +498,30 @@ def cmd_uninstall() -> int:
     return 0
 
 
+COMMAND_HELP = {
+    "capture": "set up capture (the default when no command is given)",
+    "notes": "configure the daily notes repository",
+    "recall": "install the skill for questions about past work",
+    "rules": "install the skill for proposing project instructions",
+    "brag": "install the skill for drafting a review document",
+    "wrapped": "install the skill for monthly or yearly reviews",
+    "timesheet": "install the skill for estimating hours by project",
+    "standup": "install the skill for drafting a team standup",
+    "uninstall": "remove Pulse hooks and installed skills",
+}
+
+
 def main() -> int:
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(description="Set up Pulse capture and skills.")
     sub = p.add_subparsers(dest="cmd")
-    sub.add_parser("capture")
-    n = sub.add_parser("notes")
-    n.add_argument("--repo", required=True)
-    n.add_argument("--create", action="store_true")
-    n.add_argument("--timezone", default=None)
+    sub.add_parser("capture", help=COMMAND_HELP["capture"])
+    n = sub.add_parser("notes", help=COMMAND_HELP["notes"])
+    n.add_argument("--repo", required=True, help="path to the daily notes repository")
+    n.add_argument("--create", action="store_true", help="create the repository if it does not exist")
+    n.add_argument("--timezone", default=None, help="IANA timezone, such as Europe/London")
     for name in SKILLS:
-        sub.add_parser(name)
-    sub.add_parser("uninstall")
+        sub.add_parser(name, help=COMMAND_HELP[name])
+    sub.add_parser("uninstall", help=COMMAND_HELP["uninstall"])
     args = p.parse_args()
     if args.cmd == "notes":
         return cmd_notes(args)
