@@ -26,7 +26,7 @@ from datetime import timedelta
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
 from common import (  # noqa: E402
     LINK_TARGET_RE, cfg_get, fold_name, get_tz, h2_body, is_one_of, link_into_hubs, load_config, loop_items,
-    note_projects, notes_repo_dir, pair_loops, parse_note, read_note, render_label, resolve_week_end, strip_code,
+    note_projects, notes_repo_dir, notes_repo_error, pair_loops, parse_note, read_note, render_label, resolve_week_end, strip_code,
     strip_code_blocks, style_problems, utf8_stdio, without_note_links)
 
 WEEKLY_SECTIONS = ["## What you worked on", "## What I skipped (and why)",
@@ -41,6 +41,10 @@ def cmd_collect(args) -> int:
     week_start = week_end - timedelta(days=6)
 
     notes_repo = notes_repo_dir(cfg)
+    error = notes_repo_error(notes_repo)
+    if error:
+        print(json.dumps({"error": error, "week_end": week_end.isoformat()}), file=sys.stderr)
+        return 2
     vault_subfolder = cfg_get(cfg, "vault_subfolder", "PULSE_VAULT_SUBFOLDER", "Pulse/Daily")
     projects_subfolder = cfg_get(cfg, "projects_subfolder", "PULSE_PROJECTS_SUBFOLDER", "Pulse/Projects")
     weekly_subfolder = cfg_get(cfg, "weekly_subfolder", "PULSE_WEEKLY_SUBFOLDER", "Pulse/Weekly")

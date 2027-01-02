@@ -1,6 +1,6 @@
 ---
 name: setup
-description: First-time setup for Pulse. Use when the user says "set up pulse", "install pulse", "connect pulse", asks to start capturing their Claude Code sessions, or says "uninstall pulse". Drives the whole setup; the user only does the Convex browser login and the claude.ai routine UI.
+description: First-time setup for Pulse. Use when the user says "set up pulse", "install pulse", "connect pulse", asks to start capturing their Claude Code sessions, asks "is Pulse working?" or whether it still records, or says "uninstall pulse". Drives the whole setup; the user only does the Convex browser login and the claude.ai routine UI.
 ---
 
 # Pulse setup (agent-driven)
@@ -11,6 +11,13 @@ Take the user from a fresh clone to: capture live, daily notes configured, a fir
 note produced, and (optionally) a nightly routine. You run the mechanical work via
 `skills/setup/install.py`; never hand-edit the user's `settings.json` or `config.yaml`.
 Run everything from the repo root (as a plugin: `cd` into `${CLAUDE_PLUGIN_ROOT}` first). Do the phases in order.
+
+If they ask whether Pulse is working or still recording, run only
+`python3 skills/setup/install.py status`. It changes nothing and exits 1 when a check
+fails. Tell the user what it found, with the fix for each `FAIL` line, and offer to run
+that fix. If all is ok, compare the time of the last sent turn with when they last used
+Claude Code outside an excluded folder: an older time means turns are not being recorded,
+so point them to `~/.pulse/capture.log`. Then stop.
 
 To uninstall, run only `python3 skills/setup/install.py uninstall`, tell the user what it
 printed, and stop.

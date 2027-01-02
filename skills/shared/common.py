@@ -82,7 +82,7 @@ def read_config(path: str) -> dict:
     if not os.path.isfile(path):
         return cfg
     try:
-        for line in open(path, encoding="utf-8"):
+        for line in open(path, encoding="utf-8-sig"):
             if line.lstrip().startswith("#") or ":" not in line:
                 continue
             k, v = line.split(":", 1)
@@ -113,6 +113,12 @@ def notes_repo_dir(cfg: dict) -> str:
     """Absolute path of the notes repo, or "" when none is configured."""
     repo = cfg_get(cfg, "notes_repo", "NOTES_REPO", "")
     return os.path.abspath(os.path.expanduser(repo)) if repo else ""
+
+
+def notes_repo_error(repo: str) -> str:
+    if repo and not os.path.isdir(repo):
+        return f"no notes repository folder at {repo}; check notes_repo in ~/.pulse/config.yaml"
+    return ""
 
 
 def get_tz(cfg: dict):
@@ -409,7 +415,7 @@ def load_labels(path: str) -> dict:
         return result
     section, item = None, None
     try:
-        for raw in open(path, encoding="utf-8"):
+        for raw in open(path, encoding="utf-8-sig"):
             line = strip_comment(raw.rstrip("\n")).rstrip()
             if not line.strip():
                 continue
@@ -461,7 +467,7 @@ def load_convex_env() -> tuple[str | None, str | None]:
     env_file = os.path.join(pulse_home(), ".env")
     if os.path.isfile(env_file):
         try:
-            for line in open(env_file, encoding="utf-8"):
+            for line in open(env_file, encoding="utf-8-sig"):
                 line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue
@@ -474,6 +480,13 @@ def load_convex_env() -> tuple[str | None, str | None]:
         except Exception:
             pass
     return url, token
+
+
+def convex_auth_hint(status: int) -> str | None:
+    if status == 401:
+        return ("the backend does not accept the configured token; "
+                "run python3 skills/setup/install.py again")
+    return None
 
 
 def convex_creds() -> tuple[str | None, str | None, str | None]:

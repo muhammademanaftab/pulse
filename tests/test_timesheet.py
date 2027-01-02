@@ -201,6 +201,29 @@ def test_cli_fetches_lookback_and_reports_errors():
             assert fetch.call_args.args[2:] == (begin - 30 * 60000, end + 30 * 60000)
 
 
+def test_cli_explains_refused_token_and_preserves_other_http_errors():
+    from urllib.error import HTTPError
+    token = 'synthetic-' + 'private-token'
+    for status in (401, 403, 500):
+        failure = HTTPError('https://example.invalid/' + token, status, token, {}, None)
+        with patch.object(t, 'utf8_stdio'), patch.object(t, 'load_config', return_value={}), \
+                patch.object(t, 'convex_creds', return_value=('https://example.invalid', token, None)), \
+                patch.object(t, 'load_labels', return_value={}), \
+                patch.object(t, 'get_tz', return_value=timezone.utc), \
+                patch.object(t, 'fetch_events', side_effect=failure), \
+                patch.object(sys, 'argv', ['timesheet', '--since', '2026-06-16', '--until', '2026-06-16']), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            assert t.main() == 1
+        message = json.loads(err.getvalue())['error']
+        if status == 401:
+            assert 'backend does not accept' in message
+            assert 'python3 skills/setup/install.py' in message
+            assert token not in err.getvalue()
+            assert message == 'fetch failed: ' + sys.modules['common'].convex_auth_hint(401)
+        else:
+            assert message == f'fetch failed: HTTP {status}'
+
+
 def main():
     tests = [v for k,v in sorted(globals().items()) if k.startswith('test_')]
     for fn in tests:

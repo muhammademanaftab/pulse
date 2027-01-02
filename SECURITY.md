@@ -33,7 +33,9 @@ longer version or, with an older backend, both.
   SendGrid / npm / Telegram bot / Linear / Shopify / PyPI / Docker Hub /
   Groq / Replicate / Perplexity / Supabase / xAI / Notion / Figma / Atlassian /
   Vercel (`vcp_`) / Firecrawl / Tavily / Convex deploy / Discord bot / Sentry /
-  Resend / age keys and tokens, Google OAuth client secrets and access tokens,
+  Resend / age / Databricks / Postman / Grafana (`glsa_`) / New Relic (`NRAK-`) /
+  GitLab runner (`glrt-`, `glrtr-`) / Mailgun (`key-`) / LangSmith (`lsv2_pt_`, `lsv2_sk_`) keys and
+  tokens, Shopify app secrets, Google OAuth client secrets and access tokens,
   Stripe webhook secrets, Discord webhook URLs, OpenAI-style keys, JWTs,
   `Bearer` and `Basic` headers, `key=value` and `"key": "value"` assignments
   where the key ends in api-key / access-key / token / secret / secret-key /
@@ -80,6 +82,8 @@ longer version or, with an older backend, both.
 
 ## Exclude private folders
 
+For a single message rather than a whole folder, see [Exclude one turn](#exclude-one-turn).
+
 Create `~/.pulse/ignore` as a UTF-8 text file, with one absolute folder path per
 line. `~` expands to your home folder. Blank lines and lines starting with `#`
 are ignored. Paths are literal, not glob patterns; do not add quotes.
@@ -94,7 +98,13 @@ Each folder and its descendants are excluded. A name prefix alone does not
 match (`~/work` does not exclude `~/work-notes`). Paths are normalized and
 symlink aliases resolve to the same folder.
 
-The hook checks this list before accessing a transcript or sending an event.
+The hook checks the folder the session is in when the turn ends before it accesses the
+transcript. It then checks the folder the session started in and the folders the turn
+worked in, which Claude Code writes in the transcript, before it saves or sends anything.
+If any of them is excluded, the turn is skipped. When a session started elsewhere, only
+the turns that worked in an excluded folder are skipped, so a later turn can still
+mention that work. A turn that only reads a file in an excluded folder, or enters one
+inside a single shell command, is not recognised.
 A skipped turn logs only the folder name, without any session content. A missing
 or empty list keeps capture enabled. If the list cannot be read, contains invalid
 UTF-8 or has a non-absolute path, capture is skipped until the list is fixed; the
@@ -102,7 +112,20 @@ log records a generic configuration error. Changes to this file take effect on
 the next hook invocation. After upgrading Pulse, re-run capture setup to update
 the installed hook. Previously captured events and notes are not deleted. An unsent
 turn in `~/.pulse/outbox/` from a folder you have since added is deleted, not sent,
-when the hook next works through the outbox; until then the file stays on disk.
+when the hook next works through the outbox; until then the file stays on disk. For
+these waiting turns only the folder each one ended in is checked.
+
+## Exclude one turn
+
+Put `[no-pulse]` anywhere in a prompt to skip that whole turn. The marker is
+case-insensitive and also applies to messages queued while the agent is working.
+Pulse builds no event for the turn, so neither the prompt nor its response is sent
+or saved in `~/.pulse/outbox`. The capture log records only that a turn was skipped,
+without any of its text. A marker in the response alone does not skip a turn.
+
+This controls Pulse capture, not what the agent sees or keeps in its own transcript.
+Claude still sees the message, and a later answer can mention it. It does not delete
+older captured turns or notes.
 
 ## Delete captured turns
 

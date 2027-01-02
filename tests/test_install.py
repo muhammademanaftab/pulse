@@ -20,7 +20,9 @@ import sys
 import tempfile
 import threading
 from unittest.mock import patch
+from urllib.error import URLError
 from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
 
 REPO = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("install", REPO / "skills" / "setup" / "install.py")
@@ -583,6 +585,47 @@ def test_env_says_whether_the_backend_updates_turns():
                 assert Path(setup.ENV_FILE).read_text(encoding="utf-8") == content
 
 
+def test_a_new_ingest_token_is_piped_to_the_convex_cli():
+    for code in (0, 1):
+        calls = []
+
+        def cli(args, **options):
+            calls.append((args[1:], options.get("input")))
+            found = "get" not in args and code == 0
+            return subprocess.CompletedProcess(args, 0 if found else 1, "", "not found")
+
+        with patch.object(setup.subprocess, "run", cli), contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                token = setup.resolve_token()
+            except SystemExit:
+                token = None
+        (_, _), (args, piped) = calls
+        assert args == ["convex", "env", "set", "INGEST_TOKEN"], args
+        assert re.fullmatch(r"[0-9a-f]{64}", piped) and token == (None if code else piped), piped
+        assert piped not in err.getvalue(), err.getvalue()
+
+
+def test_env_is_private_before_it_holds_the_token():
+    real_chmod = os.chmod
+    for existing in (None, "CONVEX_TOKEN=older-token\n"):
+        texts = []
+
+        def chmod(path, mode):
+            texts.append(Path(path).read_text(encoding="utf-8"))
+            real_chmod(path, mode)
+
+        with installation():
+            if existing:
+                write(setup.ENV_FILE, existing)
+                real_chmod(setup.ENV_FILE, 0o644)
+            with patch.object(setup.os, "chmod", chmod), contextlib.redirect_stdout(io.StringIO()):
+                setup.write_env("https://a.convex.site", "fake-token", False)
+            assert not any("fake-token" in text for text in texts), texts
+            assert "CONVEX_TOKEN=fake-token\n" in Path(setup.ENV_FILE).read_text(encoding="utf-8")
+            if os.name != "nt":
+                assert os.stat(setup.ENV_FILE).st_mode & 0o777 == 0o600
+
+
 def test_capture_setup_checks_the_backend_before_writing_env():
     for updates, line in ((True, "stays one row"), (False, "README")):
         with installation(), fake_backend(updates) as url, \
@@ -596,8 +639,8 @@ def test_capture_setup_checks_the_backend_before_writing_env():
             assert line in out.getvalue(), out.getvalue()
 
 
-def run_installer(home, *args, config_dir=None):
-    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONIOENCODING": "utf-8",
+def run_installer(home, *args, config_dir=None, io_encoding="utf-8"):
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONIOENCODING": io_encoding,
            "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("CLAUDE_CONFIG_DIR", None)
     if config_dir is not None:
@@ -606,6 +649,31 @@ def run_installer(home, *args, config_dir=None):
                           cwd=str(home), env=env, capture_output=True, text=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     return done.stdout
+
+
+def test_notes_setup_keeps_one_timezone_when_the_config_starts_with_a_bom():
+    with tempfile.TemporaryDirectory() as home:
+        pulse = Path(home) / ".pulse"
+        pulse.mkdir()
+        config = pulse / "config.yaml"
+        config.write_bytes(b"\xef\xbb\xbf" + b'timezone: Europe/Madrid\nnotes_repo: "/old/notes"\n')
+        run_installer(home, "notes", "--repo", "notes", "--create")
+        second = run_installer(home, "notes", "--repo", "notes", "--create")
+        text = config.read_text(encoding="utf-8")
+        lines = [line for line in text.splitlines() if line.startswith("timezone:")]
+        assert lines == ["timezone: Europe/Madrid"], text
+        assert "config already current" in second, second
+
+
+def test_notes_setup_handles_a_home_outside_the_console_encoding():
+    with tempfile.TemporaryDirectory() as root:
+        home = Path(root) / "Łukasz"
+        home.mkdir()
+        out = run_installer(home, "notes", "--repo", "notes", "--create",
+                            config_dir=str(home / ".claude"), io_encoding="cp1252")
+        assert "Łukasz" in out, out
+        config = (home / ".pulse" / "config.yaml").read_text(encoding="utf-8")
+        assert str(home / "notes") in config, config
 
 
 def test_claude_config_dir_is_where_skills_are_installed():
@@ -655,6 +723,161 @@ def test_uninstall_cleans_the_default_folder_and_claude_config_dir():
             assert not (folder / "skills" / "pulse-rules").exists()
         assert not (folders[0] / "hooks" / "pulse-capture.py").exists()
         assert "nothing to remove" in run_installer(home, "uninstall", config_dir=str(folders[1]))
+
+
+FAKE_TOKEN = "fake-" + "token"
+
+
+@contextlib.contextmanager
+def working_setup(config_dir=None):
+    """A home where every check passes, and a copy of install.py that uses it."""
+    with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}), \
+            patch.dict(sys.modules), patch.object(sys, "path", list(sys.path)):
+        for name in ("CLAUDE_CONFIG_DIR", "NOTES_REPO", "PULSE_HOME", "CONVEX_URL", "CONVEX_TOKEN"):
+            os.environ.pop(name, None)
+        for name in ("capture", "common"):
+            sys.modules.pop(name, None)
+        if config_dir:
+            os.environ["CLAUDE_CONFIG_DIR"] = config_dir
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        pulse, notes = Path(home) / ".pulse", Path(home) / "notes"
+        ours = our_group(fresh.HOOK_COMMAND)
+        write(fresh.SETTINGS, json.dumps({"hooks": {"Stop": [ours], "StopFailure": [ours]}}))
+        (pulse / "hooks").mkdir(parents=True)
+        shutil.copy(REPO / "skills" / "setup" / "capture.py", fresh.HOOK_DEST)
+        write(pulse / "capture.log",
+              "[2026-06-01T08:00:00.000001+00:00] sent prompt=5c response=9c status=200\n"
+              "[2026-06-02T09:30:00.000001+00:00] sent prompt=5c response=9c status=200\n"
+              "[2026-06-03T09:30:00.000001+00:00] fatal: private words from a session\n")
+        write(pulse / ".env", f"CONVEX_URL=https://pulse.example\nCONVEX_TOKEN={FAKE_TOKEN}\n")
+        write(pulse / "config.yaml", f'notes_repo: "{notes}"\n')
+        (notes / ".git").mkdir(parents=True)
+        yield fresh, pulse
+
+
+def status(fresh, backend=None):
+    """Its exit code and output, with https://pulse.example answered by the local backend."""
+    def opener(request, timeout):
+        assert request.full_url.startswith("https://pulse.example/"), request.full_url
+        if backend is None:
+            raise URLError(ConnectionRefusedError("connection refused"))
+        return urlopen(Request(backend + request.full_url[len("https://pulse.example"):],
+                               headers=dict(request.header_items())), timeout=timeout)
+
+    with patch.object(fresh, "urlopen", opener), patch.object(sys, "argv", ["install.py", "status"]), \
+            contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+        code = fresh.main()
+    assert err.getvalue() == "", err.getvalue()
+    for private in (FAKE_TOKEN, "private words", "Traceback"):
+        assert private not in out.getvalue(), out.getvalue()
+    return code, out.getvalue()
+
+
+def failures(out):
+    return [line.split()[1].rstrip(":") for line in out.splitlines() if line.lstrip().startswith("FAIL")]
+
+
+def files_in(folder):
+    return {str(path): (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
+            for path in [Path(folder), *Path(folder).rglob("*")]}
+
+
+def test_status_passes_on_a_working_setup_and_changes_nothing():
+    for config_dir in (None, "~/my claude"):
+        rows = {}
+        with working_setup(config_dir) as (fresh, pulse), fake_backend(rows=rows) as url:
+            before = files_in(pulse.parent)
+            code, out = status(fresh, url)
+            assert code == 0 and failures(out) == [], out
+            assert len(out.strip().splitlines()) == 9 and "Fix:" not in out, out
+            assert fresh.SETTINGS in out and (config_dir is None or "my claude" in out), out
+            local = datetime.fromisoformat("2026-06-02T09:30:00+00:00").astimezone()
+            assert f"{local:%Y-%m-%d %H:%M}" in out, out
+            assert files_in(pulse.parent) == before and rows == {}, rows
+
+
+def test_status_names_each_problem_and_its_fix():
+    def edit(path, text):
+        return lambda fresh, pulse: write(pulse / path, text)
+
+    def settings(text):
+        return lambda fresh, pulse: write(fresh.SETTINGS, text)
+
+    cases = [
+        ("hook", settings("{}"), "python3 skills/setup/install.py"),
+        ("hook", settings('{"hooks": {"Stop": []}}'), "python3 skills/setup/install.py"),
+        ("hook", lambda fresh, pulse: write(fresh.SETTINGS, json.dumps(
+            {"disableAllHooks": True, "hooks": {"Stop": [our_group(fresh.HOOK_COMMAND)]}})), "disableAllHooks"),
+        ("hook", settings(json.dumps({"hooks": {"Stop": [our_group(
+            "python3 ~/.claude/hooks/pulse-capture.py || true")]}})), "python3 skills/setup/install.py"),
+        ("hook", settings("not JSON"), "settings.json"),
+        ("hook", settings("[]"), "settings.json"),
+        ("hook", lambda fresh, pulse: os.unlink(fresh.SETTINGS), "python3 skills/setup/install.py"),
+        ("script", edit("hooks/pulse-capture.py", "an older version"), "python3 skills/setup/install.py"),
+        ("script", lambda fresh, pulse: os.unlink(fresh.HOOK_DEST), "python3 skills/setup/install.py"),
+        ("sent", edit("capture.log", "[2026-06-03T09:30:00+00:00] fatal: private words\n"), "finish a turn"),
+        ("sent", lambda fresh, pulse: os.unlink(pulse / "capture.log"), "finish a turn"),
+        ("waiting", edit("outbox", "a file, not a folder"), "outbox"),
+        ("backend", lambda fresh, pulse: os.unlink(pulse / ".env"), "python3 skills/setup/install.py"),
+        ("backend", edit(".env", f"CONVEX_URL=http://pulse.example\nCONVEX_TOKEN={FAKE_TOKEN}\n"),
+         "python3 skills/setup/install.py"),
+        ("ignore", edit("ignore", "private words\n"), "absolute"),
+        ("notes", lambda fresh, pulse: shutil.rmtree(pulse.parent / "notes"), "install.py notes --repo"),
+    ]
+    for name, break_it, fix in cases:
+        with working_setup() as (fresh, pulse), fake_backend() as url:
+            break_it(fresh, pulse)
+            before = files_in(pulse.parent)
+            code, out = status(fresh, url)
+            assert code == 1 and failures(out) == [name], (name, out)
+            line = next(line for line in out.splitlines() if "FAIL" in line)
+            assert fix in line.split("Fix:")[1], line
+            assert files_in(pulse.parent) == before, name
+
+
+def test_status_says_why_the_backend_check_fails():
+    for backend, expected in (({"status": 401}, "token"), ({"status": 500}, "HTTP 500"),
+                              ({"answer": b"<html>private words"}, "not from Pulse"),
+                              ({"answer": b"[]"}, "not from Pulse")):
+        with working_setup() as (fresh, _), fake_backend(**backend) as url:
+            code, out = status(fresh, url)
+            assert code == 1 and failures(out) == ["backend"] and expected in out, out
+    with working_setup() as (fresh, _):
+        code, out = status(fresh)
+        assert code == 1 and failures(out) == ["backend"] and "internet" in out, out
+        assert "ConnectionRefusedError" in out, out
+        write(fresh.ENV_FILE, f"CONVEX_URL=https://pulse.example\nCONVEX_TOKEN={FAKE_TOKEN}\u00e9\u4e2d\n")
+        code, out = status(fresh, "http://127.0.0.1:1")
+        assert code == 1 and failures(out) == ["backend"], out
+
+
+def test_status_reports_what_is_not_a_failure():
+    with working_setup() as (fresh, pulse), fake_backend() as url:
+        for name in ("a.1.json", "b.2.json", "c.3.99.tmp"):
+            write(pulse / "outbox" / name, '{"message": "private words"}')
+        write(pulse / "ignore", f"# private words\n{pulse}\n")
+        write(pulse / "capture.log.1", (pulse / "capture.log").read_text(encoding="utf-8"))
+        write(pulse / "capture.log", "")
+        write(pulse / "config.yaml", "timezone: UTC\n")
+        write(fresh.SETTINGS, json.dumps({"hooks": {"Stop": [our_group(fresh.HOOK_COMMAND)]}}))
+        code, out = status(fresh, url)
+        assert code == 0 and failures(out) == [], out
+        for expected in ("2 turns", "1 folder", "2026-06-0", "not set up", "API error"):
+            assert expected in out, (expected, out)
+
+
+def test_status_runs_as_a_command_without_a_setup():
+    with tempfile.TemporaryDirectory() as home:
+        env = {**os.environ, "HOME": home, "USERPROFILE": home, "PYTHONIOENCODING": "utf-8",
+               "PYTHONDONTWRITEBYTECODE": "1"}
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        env.pop("NOTES_REPO", None)
+        done = subprocess.run([sys.executable, str(REPO / "skills" / "setup" / "install.py"), "status"],
+                              cwd=home, env=env, capture_output=True, text=True, encoding="utf-8")
+        assert done.returncode == 1 and "Traceback" not in done.stderr, done
+        assert failures(done.stdout) == ["hook", "script", "sent", "backend"], done.stdout
+        assert os.listdir(home) == []
 
 
 def main() -> int:

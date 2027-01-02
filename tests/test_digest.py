@@ -1077,6 +1077,41 @@ def test_load_labels_reads_noise_patterns():
     assert labels["mappings"] == {"web": "Web App"}, labels
 
 
+def write_with_prefix(path: str, text: str, prefix: bytes) -> None:
+    with open(path, "wb") as f:
+        f.write(prefix + text.encode("utf-8"))
+
+
+def test_load_labels_gives_the_same_result_with_a_bom():
+    text = ('fallback: Misc\nmappings:\n  web: Web App\nnoise_patterns:\n'
+            '  - regex: "^tmp$"\n')
+    with tempfile.TemporaryDirectory() as root:
+        plain, bom = os.path.join(root, "plain.yaml"), os.path.join(root, "bom.yaml")
+        write_with_prefix(plain, text, b"")
+        write_with_prefix(bom, text, b"\xef\xbb\xbf")
+        assert dg.load_labels(bom) == dg.load_labels(plain) == {
+            "mappings": {"web": "Web App"}, "fallback": "Misc",
+            "path_patterns": [], "noise_patterns": [{"regex": "^tmp$"}]}
+
+
+def test_read_config_gives_the_same_result_with_a_bom():
+    text = 'timezone: Europe/Madrid\nnotes_repo: "/u/notes"\n'
+    with tempfile.TemporaryDirectory() as root:
+        plain, bom = os.path.join(root, "plain.yaml"), os.path.join(root, "bom.yaml")
+        write_with_prefix(plain, text, b"")
+        write_with_prefix(bom, text, b"\xef\xbb\xbf")
+        assert common.read_config(bom) == common.read_config(plain) == {
+            "timezone": "Europe/Madrid", "notes_repo": "/u/notes"}
+
+
+def test_load_convex_env_reads_a_file_that_starts_with_a_bom():
+    text = "CONVEX_URL=https://example.invalid\nCONVEX_TOKEN=fake\n"
+    with tempfile.TemporaryDirectory() as home:
+        write_with_prefix(os.path.join(home, ".env"), text, b"\xef\xbb\xbf")
+        with patch.dict(os.environ, {"PULSE_HOME": home}, clear=True):
+            assert common.load_convex_env() == ("https://example.invalid", "fake")
+
+
 def test_noise_folder_takes_session_label():
     labels = {"mappings": {"web": "Web App"}, "fallback": "Misc",
               "noise_patterns": [{"regex": "^(tmp|scratch.*)$"}],
@@ -1111,6 +1146,13 @@ def test_config_values_keep_a_hash_inside_quotes_or_without_a_space():
     cfg = sys.modules["common"].read_config(f.name)
     os.unlink(f.name)
     assert cfg == {"notes_repo": "/u/my notes #1", "hub_prefix": "Pulse", "vault_subfolder": "C#/Daily"}, cfg
+
+
+def test_read_config_reads_a_timezone_on_a_line_that_starts_with_a_bom():
+    with tempfile.TemporaryDirectory() as root:
+        path = os.path.join(root, "config.yaml")
+        write_with_prefix(path, 'timezone: Europe/Madrid\nnotes_repo: "/u/notes"\n', b"\xef\xbb\xbf")
+        assert common.read_config(path)["timezone"] == "Europe/Madrid"
 
 
 def test_label_comments_keep_hash_in_values():
@@ -1180,6 +1222,37 @@ def test_defer_today_before_noon_only():
     assert not dg.defer_today("2026-06-02", morning, True)
     assert not dg.defer_today("2026-06-02", evening, False)
     assert not dg.defer_today("2026-06-01", morning, False)
+
+
+def test_fetch_and_pending_explain_refused_token_without_printing_it():
+    token = "synthetic-" + "private-token"
+    error = HTTPError("https://example.invalid/" + token, 401, token, {}, None)
+    now = datetime(2026, 6, 10, 4, 7, tzinfo=timezone.utc)
+    rc, _, pending_error, _ = run_pending(now, [], broken={ms(2026, 6, 8): error})
+    pending_message = json.loads(pending_error)["error"]
+    with patch.object(dg, "load_config", return_value={}), \
+            patch.object(dg, "get_tz", return_value=timezone.utc), \
+            patch.object(dg, "convex_creds", return_value=("https://example.invalid", token, None)), \
+            patch.object(dg, "day_rows", side_effect=error), \
+            contextlib.redirect_stderr(io.StringIO()) as err:
+        fetch_rc = dg.cmd_fetch(type("A", (), {"date": "2026-06-08", "include_today": False}))
+    fetch_message = json.loads(err.getvalue())["error"]
+    assert rc == fetch_rc == 1
+    assert pending_message == fetch_message
+    assert "backend does not accept" in fetch_message
+    assert "python3 skills/setup/install.py" in fetch_message
+    assert token not in pending_error + err.getvalue()
+
+
+def test_fetch_preserves_other_http_error_text():
+    error = HTTPError("https://example.invalid", 500, "boom", {}, None)
+    with patch.object(dg, "load_config", return_value={}), \
+            patch.object(dg, "get_tz", return_value=timezone.utc), \
+            patch.object(dg, "convex_creds", return_value=("https://example.invalid", "synthetic", None)), \
+            patch.object(dg, "day_rows", side_effect=error), \
+            contextlib.redirect_stderr(io.StringIO()) as err:
+        assert dg.cmd_fetch(type("A", (), {"date": "2026-06-08"})) == 1
+    assert json.loads(err.getvalue())["error"] == "fetch failed: HTTP Error 500: boom"
 
 
 def main() -> int:

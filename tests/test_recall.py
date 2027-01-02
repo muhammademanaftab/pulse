@@ -41,6 +41,7 @@ def search(*query, **kw) -> dict:
     args = type("A", (), {"query": list(query), "vault": kw.get("vault", ROOT),
                           "project": kw.get("project"),
                           "type": kw.get("type"), "since": kw.get("since"),
+                          "state": kw.get("state"),
                           "until": kw.get("until"), "limit": kw.get("limit", 20)})
     with contextlib.redirect_stdout(io.StringIO()) as out:
         assert rc.cmd_search(args) == 0
@@ -76,6 +77,40 @@ def test_open_items_report_their_latest_state_once():
     hits = search("preview", "mobile", type=["open"])["hits"]
     loops = [h for h in hits if "state" in h]
     assert len(loops) == 1 and loops[0]["state"] == "done" and loops[0]["date"] == "2026-06-09", hits
+
+
+def test_state_filter_does_not_revive_a_closed_item():
+    assert search("preview", "mobile", type=["open"], state="open")["total_hits"] == 0
+    done = search("preview", "mobile", type=["open"], state="done")
+    assert done["total_hits"] == 1 and done["hits"][0]["date"] == "2026-06-09", done
+
+
+def test_state_filter_runs_before_limit_and_counts_only_matches():
+    with tempfile.TemporaryDirectory() as root:
+        folder = os.path.join(root, "Pulse", "Daily", "2026-06")
+        os.makedirs(folder)
+        loops = [f"- [x] Finished task {i}. (Web App, since Jun 2, done Jun 9)" for i in range(25)]
+        loops += [f"- [ ] Pending task {i}. (Web App, since Jun 9)" for i in range(3)]
+        text = DAY2.split("## Open loops")[0] + "## Open loops\n\n" + "\n".join(loops) + "\n"
+        with open(os.path.join(folder, "2026-06-09.md"), "w", encoding="utf-8") as f:
+            f.write(text)
+        got = search(type=["open"], state="open", vault=root)
+        assert got["total_hits"] == 3 and len(got["hits"]) == 3, got
+        assert all(hit["state"] == "open" for hit in got["hits"]), got
+        unfiltered = search(type=["open"], vault=root)
+        assert unfiltered["total_hits"] == 28 and len(unfiltered["hits"]) == 20, unfiltered
+        assert all(hit["state"] == "done" for hit in unfiltered["hits"]), unfiltered
+
+
+def test_state_filter_excludes_work_log_bullets_and_selects_dropped_items():
+    assert search(type=["result"], state="open")["hits"] == []
+    with tempfile.TemporaryDirectory() as root:
+        folder = os.path.join(root, "Pulse", "Daily", "2026-06")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "2026-06-09.md"), "w", encoding="utf-8") as f:
+            f.write(DAY2.replace("done Jun 9)", "dropped Jun 9: no longer needed)"))
+        got = search(type=["open"], state="dropped", vault=root)
+        assert got["total_hits"] == 1 and got["hits"][0]["state"] == "dropped", got
 
 
 def test_item_closed_with_parentheses_in_its_tag_is_not_still_open():

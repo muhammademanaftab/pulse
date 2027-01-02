@@ -28,6 +28,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 FAKE_HOME = tempfile.mkdtemp()
+FAKE_PROJECT = os.path.join(FAKE_HOME, "work", "app")
 atexit.register(shutil.rmtree, FAKE_HOME, ignore_errors=True)
 os.environ.update(HOME=FAKE_HOME, USERPROFILE=FAKE_HOME)
 
@@ -637,6 +638,16 @@ def test_load_env_refuses_http():
         cap.ENV_FILE, cap.LOG_FILE = old_env, old_log
 
 
+def test_load_env_reads_a_file_that_starts_with_a_bom():
+    with tempfile.TemporaryDirectory() as env_dir:
+        env_path = os.path.join(env_dir, ".env")
+        content = "CONVEX_URL=https://example.invalid\nCONVEX_TOKEN=fake\nCONVEX_UPDATES_TURNS=1\n"
+        with open(env_path, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + content.encode("utf-8"))
+        with patch.object(cap, "ENV_FILE", env_path), patch.object(cap, "log"):
+            assert cap.load_env() == ("https://example.invalid", "fake", True)
+
+
 def test_event_id_stable_across_refires():
     a = cap.make_event_id("sess-1", "do the thing", "did the thing")
     b = cap.make_event_id("sess-1", "do the thing", "did the thing")
@@ -723,6 +734,19 @@ def test_missing_or_empty_ignore_list_allows_capture():
             logged.assert_not_called()
 
 
+def test_ignore_file_with_a_bom_skips_only_the_listed_folders():
+    with tempfile.TemporaryDirectory() as root:
+        ignore = os.path.join(root, "ignore")
+        private = os.path.join(root, "private")
+        with open(ignore, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + ("# Private projects\n" + private + os.sep + "\n").encode("utf-8"))
+        with patch.object(cap, "IGNORE_FILE", ignore), patch.object(cap, "log"):
+            assert cap.is_ignored_folder(private)
+            assert cap.is_ignored_folder(os.path.join(private, "nested"))
+            assert not cap.is_ignored_folder(root)
+            assert not cap.is_ignored_folder(private + "-notes")
+
+
 def test_invalid_ignore_list_skips_capture_without_echoing_contents():
     with tempfile.TemporaryDirectory() as root:
         ignore = os.path.join(root, "ignore")
@@ -754,6 +778,42 @@ def test_ignored_turn_never_reads_transcript_or_sends_event():
             post.assert_not_called()
             git.assert_not_called()
             logged.assert_called_once_with(f"skipping ignored folder: {os.path.basename(root)!r}")
+
+
+def test_turn_that_started_or_worked_in_an_ignored_folder_is_skipped():
+    def at(folder, entry):
+        return {**entry, "cwd": folder}
+
+    def capture_from(root, entries, prompt_id="p2"):
+        transcript = write_transcript(entries)
+        hook = {"cwd": os.path.join(root, "open"), "session_id": "s", "transcript_path": transcript,
+                "prompt_id": prompt_id}
+        try:
+            with patch.object(cap, "get_git_info", return_value=("project", "user")):
+                return cap.capture("claude-code", hook)
+        finally:
+            os.unlink(transcript)
+
+    done = assistant([text("done")])
+    with tempfile.TemporaryDirectory() as root:
+        ignore, private, public = (os.path.join(root, name) for name in ("ignore", "private", "open"))
+        nested = os.path.join(private, "nested")
+        started = [at(private, typed("one", "p1")), at(private, done), at(public, typed("two", "p2")), at(public, done)]
+        visited = [at(public, typed("two", "p2")), at(nested, assistant([text("looking")])), at(public, done)]
+        earlier = [at(public, typed("one", "p1")), at(private, done), at(public, typed("two", "p2")), at(public, done)]
+        later = [at(public, typed("two", "p2")), at(public, done), at(private, typed("three", "p3")), at(private, done)]
+        unrecorded = [typed("two", "p2"), {**done, "cwd": None}]
+        with patch.object(cap, "IGNORE_FILE", ignore), patch.object(cap, "log") as logged:
+            for entries in (started, visited, earlier, later, unrecorded):
+                assert capture_from(root, entries)["message"] == "two", entries
+            with open(ignore, "w", encoding="utf-8") as f:
+                f.write(private + "\n")
+            logged.reset_mock()
+            for entries, name in ((started, "private"), (visited, "nested")):
+                assert capture_from(root, entries) is None, entries
+                assert logged.call_args.args == (f"skipping ignored folder: {name!r}",), logged.call_args
+            for entries in (earlier, later, unrecorded):
+                assert capture_from(root, entries)["message"] == "two", entries
 
 
 def test_unlisted_turn_still_captures():
@@ -916,7 +976,7 @@ def test_half_an_emoji_does_not_lose_the_turn():
         assert len(server.sent) == 1, read_log()
     turn = {"prompt": "a \ud83d b", "response": "c \ude00 d", "model": None, "session_id": "fake"}
     with patch.object(cap, "get_git_info", return_value=("project", "user")):
-        event = cap.build_event("fake", "/work/app", turn)
+        event = cap.build_event("fake", FAKE_PROJECT, turn)
     json.dumps(event, ensure_ascii=False).encode("utf-8")
     assert (event["message"], event["response"]) == ("a ? b", "c ? d"), event
 
@@ -974,7 +1034,7 @@ def run_turn(root, prompt="synthetic prompt", answer="synthetic reply") -> str:
     return cap.make_event_id("fake-session", prompt, answer)
 
 
-def queue_files(*names, project_path="/work/app"):
+def queue_files(*names, project_path=FAKE_PROJECT):
     os.makedirs(cap.OUTBOX_DIR, exist_ok=True)
     for age, name in enumerate(reversed(names)):
         path = os.path.join(cap.OUTBOX_DIR, name + ".json")
@@ -1144,14 +1204,15 @@ def test_waiting_turns_are_kept_when_the_ignore_list_cannot_be_checked():
 
 
 def test_waiting_turn_with_an_uncheckable_folder_is_kept_and_does_not_block():
-    server = FakeServer(200)
-    with pulse_home(server) as root:
-        queue_files("a", project_path="")
-        queue_files("b")
-        with open(cap.IGNORE_FILE, "w", encoding="utf-8") as f:
-            f.write(os.path.join(root, "private") + "\n")
-        current = run_turn(root)
-        assert server.sent == [current, "b"] and outbox() == ["a"], (server.sent, outbox())
+    for folder in ("", os.path.join("work", "app")):
+        server = FakeServer(200)
+        with pulse_home(server) as root:
+            queue_files("a", project_path=folder)
+            queue_files("b")
+            with open(cap.IGNORE_FILE, "w", encoding="utf-8") as f:
+                f.write(os.path.join(root, "private") + "\n")
+            current = run_turn(root)
+            assert server.sent == [current, "b"] and outbox() == ["a"], (server.sent, outbox())
 
 
 def test_broken_outbox_files_are_deleted_and_do_not_block():
@@ -1279,7 +1340,7 @@ def test_secret_across_a_truncation_cut_is_redacted_in_prompt_and_response():
         value = "- " * (before // 2) + FAKE_SECRET + " -" * (after // 2)
         turn = {"prompt": value, "response": value, "model": None, "session_id": "fake"}
         with patch.object(cap, "get_git_info", return_value=("project", "user")):
-            event = cap.build_event("fake", "/work/app", turn)
+            event = cap.build_event("fake", FAKE_PROJECT, turn)
         for field in ("message", "response"):
             assert "[TRUNCATED]" in event[field] and "a1B2" not in event[field], field
 
@@ -1293,7 +1354,7 @@ def event_of(entries, updates_turns=True, session="fake-session") -> dict:
     try:
         with patch.object(cap, "get_git_info", return_value=("project", "user")), \
                 patch.object(cap, "IGNORE_FILE", path + ".missing"):
-            return cap.capture("claude-code", {"cwd": "/work/app", "session_id": session,
+            return cap.capture("claude-code", {"cwd": FAKE_PROJECT, "session_id": session,
                                                "transcript_path": path}, updates_turns)
     finally:
         os.unlink(path)
@@ -1598,6 +1659,61 @@ def test_worktree_with_windows_paths():
         with patch.object(cap, "os", SimpleNamespace(path=path, environ={})), \
                 fake_git("C:/Work/Fox\n" + git_dir + "\n" + common + "\n"):
             assert project_of("C:\\Work\\Fox") == expected, (git_dir, common)
+
+
+def test_no_pulse_is_checked_before_any_adapter_builds_an_event():
+    for marker in ("[no-pulse]", "[NO-PULSE]", "[No-PuLsE]"):
+        with tempfile.TemporaryDirectory() as root:
+            turn = {"prompt": "private question " + marker, "response": "private answer", "session_id": "fake"}
+            adapter = (lambda hook_input: root, lambda hook_input: turn)
+            with patch.object(cap, "IGNORE_FILE", os.path.join(root, "missing-ignore")), \
+                    patch.dict(cap.ADAPTERS, {"synthetic": adapter}), \
+                    patch.object(cap, "build_event") as build, patch.object(cap, "log") as logged:
+                assert cap.capture("synthetic", {}) is None
+                build.assert_not_called()
+                logged.assert_called_once_with("turn skipped: [no-pulse]")
+
+
+def test_no_pulse_turn_is_never_sent_or_queued_even_when_offline():
+    server = FakeServer(OFFLINE)
+    with pulse_home(server) as root:
+        run_turn(root, "private synthetic question [no-pulse]", "private synthetic answer")
+        assert server.sent == [] and outbox() == []
+        logged = read_log()
+        assert len(logged.splitlines()) == 1
+        assert "turn skipped: [no-pulse]" in logged
+        assert "private synthetic" not in logged
+
+
+def test_no_pulse_preserves_neighbors_and_response_only_markers():
+    server = FakeServer(200)
+    with pulse_home(server) as root:
+        before = run_turn(root, "public before", "public answer")
+        private = run_turn(root, "private [NO-PULSE] question", "private answer")
+        after = run_turn(root, "public after", "reply contains [no-pulse]")
+        assert server.sent == [before, after] and private not in server.sent
+        assert outbox() == []
+
+
+def test_no_pulse_in_a_queued_message_skips_the_whole_turn():
+    server = FakeServer(200)
+    with pulse_home(server) as root:
+        prompt = "private queued [No-PuLsE] question"
+        transcript = write_transcript([
+            user("public start"),
+            assistant([text("working"), {"type": "tool_use", "name": "Bash", "input": {"command": "true"}}]),
+            queue("enqueue", prompt), tool_result("ok"), queued(prompt), queue("remove", prompt),
+            assistant([text("private queued answer")]),
+        ])
+        try:
+            hook = {"cwd": root, "session_id": "fake-session", "transcript_path": transcript}
+            with patch.object(cap.sys, "stdin", SimpleNamespace(
+                    buffer=io.BytesIO(json.dumps(hook).encode("utf-8")))):
+                cap.main([])
+        finally:
+            os.unlink(transcript)
+        assert server.sent == [] and outbox() == []
+        assert "private queued" not in read_log()
 
 
 def main() -> int:
